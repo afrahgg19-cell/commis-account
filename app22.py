@@ -1188,8 +1188,13 @@ def guess_topup_cols(df, agents_df, first_choice):
     by_name, n_names = find_name_col(df, NameMatcher(agents_df))
     if n_names > best:
         office = by_name   # no office number in this file: use the office name
-    if df.shape[1] > first_choice and set(df.iloc[:, first_choice].apply(office_key).dropna()) & agent_keys:
-        office = first_choice   # the column the user said the numbers are in
+    if df.shape[1] > first_choice:
+        # the column the user said the numbers are in: taken if it matches the agents or holds phone numbers
+        vals = df.iloc[:, first_choice].dropna()
+        phones = vals.astype(str).str.replace(r"\.0+$", "", regex=True).str.count(r"\d") >= 10
+        phones = phones & topup_dates(vals).isna() if len(vals) else phones
+        if set(vals.apply(office_key).dropna()) & agent_keys or (len(vals) and phones.mean() > 0.5):
+            office = first_choice
     date, best = None, 0.0
     for i in range(df.shape[1]):
         vals = df.iloc[:, i].dropna()
@@ -1253,6 +1258,7 @@ def topup_rows(df, cols, agents_df, label):
         "amount": to_amount(df.iloc[:, amount]),
         "date": topup_dates(df.iloc[:, date]) if date is not None else pd.NaT,
     }, index=df.index)
+    out["num"] = out["key"]   # the number exactly as read from the office column (used by the comparison)
     bad = pd.Series(False, index=df.index)
     for i in range(df.shape[1]):
         bad = bad | df.iloc[:, i].astype(str).str.strip().str.lower().str.contains(BAD_STATUS, regex=True)
@@ -1324,8 +1330,9 @@ def topup_compare(rec_p, off_p, agents_df):
     # returns (one row per office, the single amounts that have no match in the offices that differ)
     names = dict(zip(agents_df["key"], agents_df[T["office_name"]]))
     reps = dict(zip(agents_df["key"], agents_df[T["rep"]]))
-    a, b = rec_p.dropna(subset=["key"]), off_p.dropna(subset=["key"])
-    ga, gb = a.groupby("key")["amount"], b.groupby("key")["amount"]
+    # matching is ONLY by the office number: column L of the company file against column A of the offices file
+    a, b = rec_p.dropna(subset=["num"]), off_p.dropna(subset=["num"])
+    ga, gb = a.groupby("num")["amount"], b.groupby("num")["amount"]
     t = pd.DataFrame({"a": ga.sum(), "b": gb.sum(), "na": ga.size(), "nb": gb.size()}).fillna(0)
     diff = (t["a"] - t["b"]).round(2)
 
@@ -1338,8 +1345,8 @@ def topup_compare(rec_p, off_p, agents_df):
 
     keys = list(t.index)
     out = pd.DataFrame({
-        T["office_name"]: [names.get(k, T["unmatched"]) for k in keys],
         T["office_no"]: keys,
+        T["office_name"]: [names.get(k, "مو موجود بالوكلاء") for k in keys],
         T["rep"]: ["" if pd.isna(reps.get(k, "")) else str(reps.get(k, "")) for k in keys],
         "الحالة": [state(k) for k in keys],
         "من الشركة": t["a"].round(2).values,
@@ -1352,8 +1359,8 @@ def topup_compare(rec_p, off_p, agents_df):
 
     rows = []
     for k in out.loc[out["الحالة"] != ST_OK, T["office_no"]]:
-        left = [(d, v) for d, v in zip(a.loc[a["key"] == k, "date"].dt.normalize(), a.loc[a["key"] == k, "amount"])]
-        right = [(d, v) for d, v in zip(b.loc[b["key"] == k, "date"].dt.normalize(), b.loc[b["key"] == k, "amount"])]
+        left = [(d, v) for d, v in zip(a.loc[a["num"] == k, "date"].dt.normalize(), a.loc[a["num"] == k, "amount"])]
+        right = [(d, v) for d, v in zip(b.loc[b["num"] == k, "date"].dt.normalize(), b.loc[b["num"] == k, "amount"])]
         for same_day in (True, False):   # same amount on the same day first, then same amount on any day
             for x in list(left):
                 for y in right:
@@ -1363,27 +1370,38 @@ def topup_compare(rec_p, off_p, agents_df):
                         break
         for side, lst in (("بالشركة وما موجود بالمكاتب", left), ("بالمكاتب وما موجود بالشركة", right)):
             for d, v in lst:
-                rows.append([names.get(k, T["unmatched"]), k, side, "" if pd.isna(d) else str(d.date()), v])
-    det = pd.DataFrame(rows, columns=[T["office_name"], T["office_no"], "المبلغ موجود", "التاريخ", "المبلغ"])
+                rows.append([k, names.get(k, "مو موجود بالوكلاء"), side, "" if pd.isna(d) else str(d.date()), v])
+    det = pd.DataFrame(rows, columns=[T["office_no"], T["office_name"], "المبلغ موجود", "التاريخ", "المبلغ"])
     return out.reset_index(drop=True), det
 
 
 def compare_page(ctx):
     st.title("المقارنة")
-    rec, off = ctx.get("rec"), ctx.get("off")
-    if rec is None or off is None:
+    rec, off = ctx.get("rec_all"), ctx.get("off_all")
+    if rec is None or off is None or ctx.get("rec") is None or ctx.get("off") is None:
         st.info("ارفع بالتبويب الأول ملف الوكلاء و" + TBB_REC + " و" + TBB_OFF + " حتى تطلع المقارنة")
         return
-    if ctx["period"]:
-        st.caption("الفترة: " + ctx["period"])
+    st.caption("المطابقة برقم المكتب فقط: عمود الرقم بملف الشركة مع عمود الرقم بملف المكاتب")
+    scope = st.radio("المقارنة على", ["الملفين كاملين", "الفترة المختارة بس"], horizontal=True, key="cmp_scope")
+    if scope == "الفترة المختارة بس":
+        rec, off = ctx["rec"], ctx["off"]
+        st.caption("الفترة: " + (ctx["period"] or "-"))
+    n_rec, n_off = set(rec["num"].dropna()), set(off["num"].dropna())
+    st.info("أرقام ملف الشركة: " + str(len(n_rec)) + " | أرقام ملف المكاتب: " + str(len(n_off))
+            + " | أرقام مشتركة بين الملفين: " + str(len(n_rec & n_off)))
+    if n_rec and n_off and not n_rec & n_off:
+        st.error("ماكو ولا رقم مشترك بين الملفين، يعني عمود الرقم مختار غلط. صححه من (أعمدة...) بالتبويب الأول. "
+                 "مثال من ملف الشركة: " + " ، ".join(sorted(n_rec)[:3])
+                 + " | مثال من ملف المكاتب: " + " ، ".join(sorted(n_off)[:3]))
+        return
     for label, df in ((TBB_REC, rec), (TBB_OFF, off)):
-        lost = df[df["key"].isna()]
+        lost = df[df["num"].isna()]
         if len(lost):
             st.warning(label + ": صفوف بدون رقم مكتب وما دخلت بالمقارنة: " + str(len(lost))
                        + " (مبلغها " + "{:,.0f}".format(lost["amount"].sum()) + ")")
     table, det = topup_compare(rec, off, ctx["agents"])
     if len(table) == 0:
-        st.info("ماكو أرقام مكاتب بهذي الفترة")
+        st.info("ماكو أرقام مكاتب بالملفين")
         return
     bad = table[table["الحالة"] != ST_OK].reset_index(drop=True)
     m = st.columns(5)
@@ -1514,7 +1532,7 @@ def commission_page(ctx):
 
 def main_page():
     # returns what the tab "عمولات" needs
-    ctx = {"rec": None, "off": None, "period": "", "bundles": None, "agents": None}
+    ctx = {"rec": None, "off": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
     st.title(T["title"])
 
     c1, c2 = st.columns(2)
@@ -1637,6 +1655,7 @@ def main_page():
                     sheets = []
                     ctx["agents"] = agents_df
                     ctx["period"] = period_name or ""
+                    ctx["rec_all"], ctx["off_all"] = rec_rows, off_rows
                     if dist is not None or bnd is not None:
                         dist_df, bundle_df = compute(agents, dist, bnd, live, period)
                         if dist_df is not None:
