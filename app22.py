@@ -1144,7 +1144,7 @@ REC_COLS = (11, 1)
 OFF_COLS = (0, 8)
 
 
-# numbers in the company file that are not offices: shown on their own line under this name, out of the totals
+# numbers that are not offices (the shop): left out together with "شراء"
 SHOP_NUMBERS = {"7722182818": "شوب"}
 
 
@@ -1206,19 +1206,27 @@ def fix_header(df):
     return df
 
 
-def is_purchase(df, any_col):
-    # rows with "شراء" in the rep column: left out for now, they will be needed later.
-    # any_col = look in the other columns too when there is no rep column
-    cols = [i for i in range(df.shape[1])
-            if any(w in norm_name(df.columns[i]) for w in ("مندوب", "delegate")) or norm_name(df.columns[i]) == "rep"]
-    if cols:
-        pat = r"شرا"
-    else:
-        cols = list(range(df.shape[1])) if any_col else []
-        pat = r"^شرا[ءئ]*$"
+def is_purchase(df, amounts):
+    # rows of "شراء" / "شوب": left out everywhere for now (kept in REMOVED, they will be needed later).
+    # 1) written in the rep column (also inside a longer text)  2) written alone in any other column
+    # 3) a block between a line "شراء" and a line "استلام" (lines without an amount)
     bad = pd.Series(False, index=df.index)
-    for i in cols:
-        bad = bad | df.iloc[:, i].map(lambda x: re.search(pat, name_key(x)) is not None).astype(bool)
+    for i in range(df.shape[1]):
+        h = norm_name(df.columns[i])
+        is_rep = "مندوب" in h or "delegate" in h or h == "rep"
+        pat = r"شرا[ءئ]|^شرا$|شوب" if is_rep else r"^(?:شرا[ءئ]*|شوب)$"
+        hit = df.iloc[:, i].map(lambda x: re.search(pat, name_key(x)) is not None).astype(bool)
+        if is_rep or hit.sum() <= 0.5 * max(1, int(df.iloc[:, i].notna().sum())):
+            bad = bad | hit
+        lines = df.iloc[:, i].map(name_key)
+        ends = [n for n in range(len(df)) if lines.iat[n] == "استلام" and pd.isna(amounts.iat[n])]
+        starts = [n for n in range(len(df)) if re.search(r"^شرا[ءئ]*$", lines.iat[n]) and pd.isna(amounts.iat[n])]
+        if re.search(r"^شرا[ءئ]*$", name_key(df.columns[i])):
+            starts.insert(0, -1)
+        for a in starts:
+            b = next((e for e in ends if e > a), None)
+            if b is not None:
+                bad.iloc[a + 1:b] = True
     return bad
 
 
@@ -1306,8 +1314,8 @@ def topup_columns(df, label, agents_df, usual):
     return office, amount, date
 
 
-# offices whose rows in the offices file are all "شراء": left out of the company side too
-BUY_ONLY = set()
+# the rows of "شراء" / "شوب" that were left out, per file
+REMOVED = {}
 
 
 def text_col(df, skip, want_rep):
@@ -1350,16 +1358,12 @@ def topup_rows(df, cols, agents_df, label):
     for i in range(df.shape[1]):
         bad = bad | df.iloc[:, i].astype(str).str.strip().str.lower().str.contains(BAD_STATUS, regex=True)
     out["bad"] = bad
-    buy = is_purchase(df, label == TBB_OFF)
+    buy = is_purchase(df, out["amount"])
     # offices whose rep in the agents file is "شراء" are left out too
     buy_reps = set(agents_df["key"][agents_df[T["rep"]].map(lambda x: "شرا" in name_key(x)).astype(bool)])
     buy = buy | out["key"].isin(buy_reps)
-    n_buy = int((buy & ~is_total & out["amount"].notna()).sum())
-    if n_buy:
-        st.caption(label + ": صفوف مكتوب بيها شراء وما انحسبت: " + str(n_buy))
-    if label == TBB_OFF:
-        BUY_ONLY.clear()
-        BUY_ONLY.update(set(out.loc[buy, "num"].dropna()) - set(out.loc[~buy & out["amount"].notna(), "num"].dropna()))
+    buy = buy | out["key"].isin({office_key(n) for n in SHOP_NUMBERS})
+    REMOVED[label] = out[buy & ~is_total & out["amount"].notna()].copy()
     out = out[~is_total & ~buy & out["amount"].notna()].copy()
     if office is not None and len(out) > 0:
         col = df.iloc[:, office].loc[out.index]
@@ -1523,6 +1527,51 @@ def topup_compare(rec_p, off_p, agents_df):
     return out.reset_index(drop=True), det
 
 
+def drop_purchases(rec, off):
+    # a purchase marked in one file may be written as a normal row in the other one: it is taken out there too.
+    # an office with only "شراء" rows in the offices file goes out of the company side completely;
+    # otherwise the purchase amount goes out only if the two files agree after that
+    empty = pd.DataFrame({"num": [], "amount": []})
+    buy_a, buy_b = REMOVED.get(TBB_REC, empty), REMOVED.get(TBB_OFF, empty)
+    changed = set()
+
+    def take_out(df, num, amount):
+        rows = df[df["num"] == num]
+        one = rows.index[(rows["amount"] - amount).abs() < 0.01]
+        if len(one):
+            return df.drop(index=one[0])
+        extra = rows.iloc[[0]].copy()   # not a row of its own: subtract it from the office
+        extra["amount"] = -amount
+        extra.index = [max(df.index) + 1]
+        return pd.concat([df, extra])
+
+    a_nums, b_nums = set(rec["num"].dropna()), set(off["num"].dropna())
+    only = (set(buy_b["num"].dropna()) - b_nums) & a_nums
+    if only:
+        rec = rec[~rec["num"].isin(only)]
+        changed |= only
+    for side in ("rec", "off"):
+        buy = buy_b if side == "rec" else buy_a
+        for num, rows in buy.dropna(subset=["num"]).groupby("num"):
+            mine = rec if side == "rec" else off
+            other = off if side == "rec" else rec
+            t_mine = mine.loc[mine["num"] == num, "amount"].sum()
+            t_other = other.loc[other["num"] == num, "amount"].sum()
+            total = rows["amount"].sum()
+            if num in changed or t_mine == 0 or abs(t_mine - t_other) < 0.01 or abs(t_mine - total - t_other) >= 0.01:
+                continue
+            for v in rows["amount"]:
+                mine = take_out(mine, num, v)
+            if abs(mine.loc[mine["num"] == num, "amount"].sum()) < 0.01:
+                mine = mine[mine["num"] != num]
+            if side == "rec":
+                rec = mine
+            else:
+                off = mine
+            changed.add(num)
+    return rec, off, len(changed)
+
+
 def compare_page(ctx):
     st.title("المقارنة")
     rec, off = ctx.get("rec_all"), ctx.get("off_all")
@@ -1541,11 +1590,16 @@ def compare_page(ctx):
     if scope == "الفترة المختارة بس":
         rec, off = ctx["rec"], ctx["off"]
         st.caption("الفترة: " + (ctx["period"] or "-"))
-    bought = rec["num"].isin(BUY_ONLY)
-    if bought.any():
-        st.caption("مكاتب مكتوب يمها شراء بملف المكاتب، انشالت من الجهتين: " + str(rec.loc[bought, "num"].nunique())
-                   + " (مبلغها بالشركة " + "{:,.0f}".format(rec.loc[bought, "amount"].sum()) + ")")
-        rec = rec[~bought]
+    n_both = ctx["both"]
+    out_txt = []
+    for label in (TBB_REC, TBB_OFF):
+        gone = REMOVED.get(label)
+        if gone is not None and len(gone):
+            out_txt.append(label + " " + str(len(gone)) + " سطر مبلغها " + "{:,.0f}".format(gone["amount"].sum()))
+    if out_txt:
+        st.caption("شراء وشوب ما محسوبة: " + " | ".join(out_txt))
+    if n_both:
+        st.caption("وانشال مقابلها من الملف الثاني: " + str(n_both) + " مكتب")
     n_rec, n_off = set(rec["num"].dropna()), set(off["num"].dropna())
     st.info("أرقام ملف الشركة: " + str(len(n_rec)) + " | أرقام ملف المكاتب: " + str(len(n_off))
             + " | أرقام مشتركة بين الملفين: " + str(len(n_rec & n_off)))
@@ -1559,10 +1613,7 @@ def compare_page(ctx):
         if len(lost):
             st.warning(label + ": صفوف بدون رقم مكتب وما دخلت بالمقارنة: " + str(len(lost))
                        + " (مبلغها " + "{:,.0f}".format(lost["amount"].sum()) + ")")
-    shop_key = {office_key(n): nm for n, nm in SHOP_NUMBERS.items()}
-    shop, _ = topup_compare(rec[rec["num"].isin(shop_key)], off[off["num"].isin(shop_key)], ctx["agents"])
-    shop[T["office_name"]] = shop[T["office_no"]].map(shop_key)
-    table, det = topup_compare(rec[~rec["num"].isin(shop_key)], off[~off["num"].isin(shop_key)], ctx["agents"])
+    table, det = topup_compare(rec, off, ctx["agents"])
     if len(table) == 0:
         st.info("ماكو أرقام مكاتب بالملفين")
         return
@@ -1577,12 +1628,6 @@ def compare_page(ctx):
         st.success("كل المكاتب مطابقة")
     else:
         st.info(" | ".join(k + ": " + str(v) for k, v in bad["الحالة"].value_counts().items()))
-    for _, r in shop.iterrows():
-        st.info(r[T["office_name"]] + " (" + r[T["office_no"]] + "): " + "{:,.0f}".format(r["من الشركة"])
-                + " - " + r["الحالة"] + ". ما داخل بالمجاميع فوق")
-    if len(shop):
-        bad = pd.concat([bad, shop], ignore_index=True)
-        table = pd.concat([table, shop], ignore_index=True)
     view = st.radio("العرض", ["الاختلافات فقط", "كل المكاتب"], horizontal=True, key="cmp_view")
     shown = bad if view == "الاختلافات فقط" else table
     if len(shown):
@@ -1633,7 +1678,6 @@ def commission_base(rec_p, bundle_df, agents_df):
     out = pd.DataFrame({T["office_no"]: list(got.index), TBB_REC: got.values})
     out.insert(0, T["office_name"], out[T["office_no"]].map(names).fillna(T["unmatched"]))
     out.insert(2, T["rep"], out[T["office_no"]].map(reps).fillna("").astype(str))
-    out = out[~out[T["office_no"]].isin({office_key(n) for n in SHOP_NUMBERS})].reset_index(drop=True)
     cols = []
     if bundle_df is not None and len(bundle_df) > 0:
         b = bundle_df.set_index(T["office_no"]).drop(columns=[T["office_name"], T["rep"]])
@@ -1702,7 +1746,7 @@ def commission_page(ctx):
 
 def main_page():
     # returns what the tab "عمولات" needs
-    ctx = {"rec": None, "off": None, "cols": {}, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
+    ctx = {"rec": None, "off": None, "cols": {}, "both": 0, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
     st.title(T["title"])
 
     c1, c2 = st.columns(2)
@@ -1815,8 +1859,15 @@ def main_page():
                 if st.checkbox("مبالغ " + TBB_OFF + " مكتوبة بالآلاف (7000 = 7,000,000)", value=True, key="off_k"):
                     small = off_rows["amount"].abs() < THOUSANDS_LIMIT
                     off_rows.loc[small, "amount"] = off_rows.loc[small, "amount"] * 1000
+                    gone = REMOVED.get(TBB_OFF)
+                    if gone is not None:
+                        tiny = gone["amount"].abs() < THOUSANDS_LIMIT
+                        gone.loc[tiny, "amount"] = gone.loc[tiny, "amount"] * 1000
                     if (~small).any():
                         st.caption("مبالغ مكتوبة كاملة وما انضربت بألف: " + str(int((~small).sum())))
+
+            if rec_rows is not None and off_rows is not None:
+                rec_rows, off_rows, ctx["both"] = drop_purchases(rec_rows, off_rows)
 
             date_sets = []
             if dist is not None:
