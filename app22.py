@@ -1206,27 +1206,13 @@ def fix_header(df):
     return df
 
 
-def is_purchase(df, amounts):
-    # rows of "شراء" / "شوب": left out everywhere for now (kept in REMOVED, they will be needed later).
-    # 1) written in the rep column (also inside a longer text)  2) written alone in any other column
-    # 3) a block between a line "شراء" and a line "استلام" (lines without an amount)
+def is_purchase(df):
+    # rows with "شراء" in the rep column of the file (only there): left out for now, kept in REMOVED
     bad = pd.Series(False, index=df.index)
     for i in range(df.shape[1]):
         h = norm_name(df.columns[i])
-        is_rep = "مندوب" in h or "delegate" in h or h == "rep"
-        pat = r"شرا[ءئ]|^شرا$|شوب" if is_rep else r"^(?:شرا[ءئ]*|شوب)$"
-        hit = df.iloc[:, i].map(lambda x: re.search(pat, name_key(x)) is not None).astype(bool)
-        if is_rep or hit.sum() <= 0.5 * max(1, int(df.iloc[:, i].notna().sum())):
-            bad = bad | hit
-        lines = df.iloc[:, i].map(name_key)
-        ends = [n for n in range(len(df)) if lines.iat[n] == "استلام" and pd.isna(amounts.iat[n])]
-        starts = [n for n in range(len(df)) if re.search(r"^شرا[ءئ]*$", lines.iat[n]) and pd.isna(amounts.iat[n])]
-        if re.search(r"^شرا[ءئ]*$", name_key(df.columns[i])):
-            starts.insert(0, -1)
-        for a in starts:
-            b = next((e for e in ends if e > a), None)
-            if b is not None:
-                bad.iloc[a + 1:b] = True
+        if "مندوب" in h or "delegate" in h or h == "rep":
+            bad = bad | df.iloc[:, i].map(lambda x: re.search(r"شرا[ءئ]|شرا$", name_key(x)) is not None).astype(bool)
     return bad
 
 
@@ -1358,14 +1344,10 @@ def topup_rows(df, cols, agents_df, label):
     for i in range(df.shape[1]):
         bad = bad | df.iloc[:, i].astype(str).str.strip().str.lower().str.contains(BAD_STATUS, regex=True)
     out["bad"] = bad
-    buy = is_purchase(df, out["amount"])
-    # offices whose rep in the agents file is "شراء" are left out too
-    buy_reps = set(agents_df["key"][agents_df[T["rep"]].map(lambda x: "شرا" in name_key(x)).astype(bool)])
-    buy = buy | out["key"].isin(buy_reps)
-    buy = buy | out["key"].isin({office_key(n) for n in SHOP_NUMBERS})
     out["shop"] = out["key"].isin({office_key(n) for n in SHOP_NUMBERS})
     for i in range(df.shape[1]):
         out["shop"] = out["shop"] | df.iloc[:, i].map(lambda x: name_key(x) == "شوب").astype(bool)
+    buy = is_purchase(df) | out["shop"]
     REMOVED[label] = out[buy & ~is_total & out["amount"].notna()].copy()
     out = out[~is_total & ~buy & out["amount"].notna()].copy()
     if office is not None and len(out) > 0:
@@ -1575,29 +1557,24 @@ def drop_purchases(rec, off):
     return rec, off, len(changed)
 
 
-def received_parts(before, after):
-    # the whole company file = offices + shop + purchases. returns [(name, amount, rows), ...]
-    # before / after = rows of the offices before and after drop_purchases
-    gone = REMOVED.get(TBB_REC)
-    shop_sum = shop_n = buy_sum = buy_n = 0
-    if gone is not None and len(gone):
-        shop_sum, shop_n = gone.loc[gone["shop"], "amount"].sum(), int(gone["shop"].sum())
-        buy_sum, buy_n = gone.loc[~gone["shop"], "amount"].sum(), int((~gone["shop"]).sum())
-    offices = float(after["amount"].sum())
-    moved = float(before["amount"].sum()) - offices   # purchases known only from the offices file
-    buy_sum += moved
-    buy_n += max(0, len(before) - len(after))
-    parts = [("استلام المكاتب", offices, len(after)), ("الشوب", float(shop_sum), shop_n)]
-    if abs(buy_sum) >= 0.01 or buy_n:
-        parts.append(("شراء", float(buy_sum), buy_n))
-    return [("التبب المستلم كامل", sum(x[1] for x in parts), sum(x[2] for x in parts))] + parts
+def received_parts(before):
+    # three numbers: the whole company file / "شراء" of the rep column / the shop. [(name, amount, rows), ...]
+    empty = pd.DataFrame({"amount": [], "shop": pd.Series(dtype=bool)})
+    gone, gone_off = REMOVED.get(TBB_REC, empty), REMOVED.get(TBB_OFF, empty)
+    shop = gone[gone["shop"].astype(bool)]
+    buy = gone_off[~gone_off["shop"].astype(bool)]   # the rep column is in the offices file
+    if len(buy) == 0:
+        buy = gone[~gone["shop"].astype(bool)]
+    return [("الاستلام كامل (عقيل)", float(before["amount"].sum() + gone["amount"].sum()), len(before) + len(gone)),
+            ("الشراء (من عمود المندوب)", float(buy["amount"].sum()), len(buy)),
+            ("الشوب", float(shop["amount"].sum()), len(shop))]
 
 
 def show_parts(parts):
-    st.subheader(TBB_REC)
+    st.subheader("الاستلام والشراء والشوب")
     for box, (nm, v, n) in zip(st.columns(len(parts)), parts):
         box.metric(nm, "{:,.0f}".format(v))
-        box.caption(str(n) + " حركة")
+        box.caption(str(n) + " سطر")
 
 
 def compare_page(ctx):
@@ -1902,7 +1879,7 @@ def main_page():
                 rec_rows, off_rows, ctx["both"] = drop_purchases(rec_rows, off_rows)
 
             if rec_rows is not None:
-                ctx["parts"] = received_parts(rec_before, rec_rows)
+                ctx["parts"] = received_parts(rec_before)
                 show_parts(ctx["parts"])
 
             date_sets = []
