@@ -2349,6 +2349,8 @@ DEFAULT_RATES = {
     K_FREE: {"15": 9500, "25": 12000, "30": 14000},
     K_NOB: {"15": 7500, "25": 10000, "30": 12000},
 }
+for _m in (10, 30):   # with top-up is the same commission, whatever the top-up is
+    DEFAULT_RATES[k_top(_m)] = dict(DEFAULT_RATES[k_top(15)])
 for _k in KIND_COLS:   # these two are the same for every kind of line
     DEFAULT_RATES.setdefault(_k, {}).update({"بلا حدود": 1000, "40": 4000})
 CAT_FREE = "بلا حدود"   # its commission goes only to the offices chosen on the page
@@ -2356,10 +2358,10 @@ FINE, FINE_WHY, FINE_N = "الغرامة", "سبب الغرامة", "عدد ال
 FINE_KINDS = (k_top(15), k_top(10))   # bundles 5 and 10 are a fine only on these lines
 
 
-def fine_reasons(rows, kinds):
+def fine_reasons(rows):
     # {reason: True / False per bundle}
     small = rows["label"].map(lambda x: (re.search(r"^(?:باقه )?(?:ريد|يوز)(?: ام)? (5|10)$", name_key(x)) or [None, ""])[1])
-    given = rows["key"].map(kinds).isin(FINE_KINDS)
+    given = rows["kind"].isin(FINE_KINDS)
     red, use = rows["lfam"] == "red", rows["lfam"] == "use"
     to_red, to_use = rows["bfam"] == "red", rows["bfam"] == "use"
     return {"باقة 5": given & (small == "5"), "باقة 10": given & (small == "10"),
@@ -2395,36 +2397,68 @@ def bundle_cat(label):
     return NO_CAT
 
 
-def office_kinds(acc):
-    # with / without top-up for every office: the kind that has most of its lines. returns ({key: kind}, mixed offices)
+def office_lines(acc):
+    # how many lines of every kind an office took, as written in the notes: {key: {red / use / net: {kind: lines}}}
     names = {P_FREE: K_FREE, P_FREE_NET: K_FREE, P_NOB: K_NOB}
     for m in MULTS:
         names[p_line(m)] = names[p_net(m)] = k_top(m)
-    count = {}
+    out = {}
     for r in acc.to_dict("records"):
-        key = r[T["office_no"]] or name_key(r[T["office_name"]])
-        lines = [(r["ريد"], r["_r"]), (r["يوز"], r["_u"])]
-        if not (r["ريد"] or r["يوز"]):
-            lines = [(r["نت"], r["_n"])]   # the bundles are on the red / use lines; net only if there is nothing else
-        for n, k in lines:
-            if n:
-                box = count.setdefault(key, {})
+        box = out.setdefault(r[T["office_no"]] or name_key(r[T["office_name"]]), {})
+        for fam, n, k in (("red", r["ريد"], r["_r"]), ("use", r["يوز"], r["_u"]), ("net", r["نت"], r["_n"])):
+            if n > 0:
+                pool = box.setdefault(fam, {})
                 kind = names.get(k, K_NONE)
-                box[kind] = box.get(kind, 0) + n
-    return ({k: max(v, key=v.get) for k, v in count.items()}, {k for k, v in count.items() if len(v) > 1})
+                pool[kind] = pool.get(kind, 0) + n
+    return out
+
+
+def bundle_kinds(rows, lines):
+    # the kind (with / without top-up) of every bundle, from the lines of the same office and the same type.
+    # red all written "مع" and use all written "بدون" -> exact. both kinds in one type: the report does not say
+    # which line made the bundle, so they are shared by the number of lines of each kind.
+    # returns (list of kinds, offices that were shared)
+    kinds, shared = {}, set()
+    todo = {}
+    for idx, key, label, fam in zip(rows.index, rows["key"], rows["label"], rows["lfam"]):
+        box = lines.get(key, {})
+        fam = fam if fam in ("red", "use") else "net"
+        if fam not in box:
+            fam = "all"
+        todo.setdefault((key, fam), []).append((label, idx))
+    for (key, fam), items in todo.items():
+        box = lines.get(key, {})
+        pool = dict(box.get(fam, {}))
+        if fam == "all":
+            for f in ([box[x] for x in ("red", "use") if x in box] or list(box.values())):
+                for k, n in f.items():
+                    pool[k] = pool.get(k, 0) + n
+        if len(pool) < 2:
+            kind = next(iter(pool), K_NONE)
+            kinds.update({idx: kind for _, idx in items})
+            continue
+        shared.add(key)
+        total, given = sum(pool.values()), dict.fromkeys(pool, 0)
+        for n, (_, idx) in enumerate(sorted(items, key=lambda x: (x[0], x[1])), start=1):
+            kind = max(pool, key=lambda k: pool[k] / total * n - given[k])   # the kind that is most behind its share
+            given[kind] += 1
+            kinds[idx] = kind
+    return [kinds[i] for i in rows.index], shared
 
 
 def settlement(inv, acc, bundle_rows, rates, cats, free_offices=()):
     # returns (one row per office, one row per office and bundle, bundles of offices that are not in the file)
-    kinds, mixed = office_kinds(acc)
+    lines = office_lines(acc)
+    bundle_rows = bundle_rows.reset_index(drop=True)
+    bundle_rows["kind"], shared = bundle_kinds(bundle_rows, lines)
     base = inv.assign(key=[a or name_key(b) for a, b in zip(inv[T["office_no"]], inv[T["office_name"]])])
     g = base.groupby("key", sort=False)
     out = g.agg({T["office_name"]: "first", "المندوب": "first", "عدد الخطوط": "sum", INV_TOP: "sum", INV_SUM: "sum"})
-    cnt = bundle_rows.groupby(["key", "label"]).size().reset_index(name="n")
+    cnt = bundle_rows.groupby(["key", "label", "kind"]).size().reset_index(name="n")
     away = cnt[~cnt["key"].isin(out.index)]
     rows = []
     for r in cnt[cnt["key"].isin(out.index)].to_dict("records"):
-        kind, cat = kinds.get(r["key"], K_NONE), cats.get(r["label"], NO_CAT)
+        kind, cat = r["kind"], cats.get(r["label"], NO_CAT)
         rate = rates.get(kind, {}).get(cat)
         if cat == CAT_FREE and r["key"] not in free_offices:
             rate = 0.0   # not one of the chosen offices
@@ -2433,18 +2467,18 @@ def settlement(inv, acc, bundle_rows, rates, cats, free_offices=()):
     det = pd.DataFrame(rows, columns=["رقم المكتب", T["office_name"], "نوع الخط", "الباقة", "الصنف", "العدد",
                                       COMM_ONE, "العمولات", "_no"])
     d = det.groupby("رقم المكتب")
-    out.insert(2, "نوع الخط", [kinds.get(k, K_NONE) for k in out.index])
+    out.insert(2, "نوع الخط", [" + ".join(sorted({x for f in lines.get(k, {}).values() for x in f})) or K_NONE for k in out.index])
     out["عدد الباقات"] = d["العدد"].sum().reindex(out.index).fillna(0).astype(int)
     out["العمولات"] = d["العمولات"].sum().reindex(out.index).fillna(0.0).astype(float)
     out["الصافي"] = out[INV_SUM] - out["العمولات"]
-    why = fine_reasons(bundle_rows, kinds)
+    why = fine_reasons(bundle_rows)
     any_fine = pd.concat(why, axis=1).any(axis=1)   # one bundle is one fine, even with two reasons
     out[FINE_N] = any_fine.groupby(bundle_rows["key"]).sum().reindex(out.index).fillna(0).astype(int)
     per = {w: v.groupby(bundle_rows["key"]).sum() for w, v in why.items()}
     out.insert(1, FINE, ["عنده غرامة" if n else "" for n in out[FINE_N]])
     out.insert(2, FINE_WHY, [" ، ".join(w + ": " + str(int(c[k])) for w, c in per.items() if c.get(k, 0)) for k in out.index])
     out = out.reset_index().rename(columns={"key": "رقم المكتب", INV_SUM: "حساب المستثمر"})
-    names = {k: out.loc[out["رقم المكتب"] == k, T["office_name"]].iloc[0] for k in mixed if (out["رقم المكتب"] == k).any()}
+    names = {k: out.loc[out["رقم المكتب"] == k, T["office_name"]].iloc[0] for k in shared if (out["رقم المكتب"] == k).any()}
     return out, det, int(away["n"].sum()), away["key"].nunique(), names
 
 
@@ -2514,7 +2548,7 @@ def settle_part(ctx, inv, acc, box):
             st.caption("نوع الخط: " + one["نوع الخط"].iloc[0])
             if one[FINE].iloc[0]:
                 st.error("⚠️ عنده غرامة (" + str(one[FINE_N].iloc[0]) + ") | " + one[FINE_WHY].iloc[0])
-            mine = det[det["رقم المكتب"] == who][["الباقة", "الصنف", "العدد", COMM_ONE, "العمولات"]]
+            mine = det[det["رقم المكتب"] == who][["الباقة", "نوع الخط", "الصنف", "العدد", COMM_ONE, "العمولات"]]
             if len(mine):
                 show_table(mine.reset_index(drop=True), commas=True)
             else:
@@ -2527,7 +2561,7 @@ def settle_part(ctx, inv, acc, box):
             st.warning("باقات ماكو إلها سعر عمولة وانحسبت صفر: " + " ، ".join(
                 "باقة " + c + " على خط " + k + " (" + str(int(n)) + ")" for (k, c), n in g.items()))
         if mixed:
-            st.warning("مكاتب خطوطها مخلوطة (قسم مع تبب وقسم بدون)، انحسبت على النوع الأكثر: " + " ، ".join(list(mixed.values())[:15]))
+            st.warning("مكاتب نفس نوع الخط عدها قسم مع وقسم بدون. تقرير الباقات ما يبين الباقة على يا خط، فتقسمت حسب عدد خطوط كل قسم: " + " ، ".join(list(mixed.values())[:15]))
         if away_n:
             st.caption("باقات لمكاتب مو موجودة بحساب المستثمر وما انحسبت: " + str(away_n) + " باقة لـ " + str(away_k) + " مكتب")
     return out, det.drop(columns="_no"), rates
@@ -2581,6 +2615,9 @@ def investor_page(ctx):
         st.warning("مكتوب مع تبب والتبب الكلي فارغ أو صفر (انحسبت الخطوط بس): " + " ، ".join(odd[T["office_name"]].head(15)))
     if len(blank):
         st.warning("مكاتب بدون ملاحظة واضحة، انحسب تببها عادي: " + " ، ".join(blank[T["office_name"]].head(15)))
+    both = table[table["الملاحظة"].map(lambda x: "بدون" in name_key(x) and "مع" in name_key(x).split())]
+    if len(both):
+        st.warning("ملاحظة بيها مع وبدون بنفس السطر، انحسب السطر كله بدون. افصلهم بسطرين: " + " ، ".join(both[T["office_name"]].head(15)))
     settle = settle_part(ctx, table, acc, settle_box)
     st.subheader("حساب الخطوط والتبب")
     xlsx = None
