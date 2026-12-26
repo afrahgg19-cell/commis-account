@@ -1,5 +1,6 @@
 import re
 import ast
+import hashlib
 import textwrap
 import json
 import os
@@ -954,6 +955,7 @@ def pick_period(dates, first_dates):
     return (p_from, p_to), name
 
 
+@st.cache_data(show_spinner=False, max_entries=16)
 def format_excel(df, extras=None, first_name="Sheet1", commas=False):
     # writes df (and optional extra sheet) to xlsx bytes: gray cells, yellow first column,
     # borders, centered text, equal column widths, font size 14
@@ -1652,9 +1654,7 @@ def compare_page(ctx):
         st.caption("المبالغ اللي ما إلها مثيل بالملف الثاني")
         show_table(det, commas=True)
     extras = [("كل المكاتب", table)] + ([("تفصيل المبالغ", det)] if len(det) else [])
-    st.download_button("تحميل المقارنة (إكسل)",
-                       data=format_excel(bad, extras, first_name="الاختلافات", commas=True),
-                       file_name="المقارنة.xlsx", mime=XLSX_MIME, key="dl_cmp")
+    excel_button("تحميل المقارنة (إكسل)", format_excel(bad, extras, first_name="الاختلافات", commas=True), "المقارنة.xlsx", "dl_cmp")
 
 
 # ===== tab "حسابات المندوبين": money =====
@@ -1872,107 +1872,202 @@ def account_rows(rows, heads, where, paid_cols, paid_k):
             pd.DataFrame(check, columns=["سطر الإكسل", T["office_name"], "المندوب", "الملاحظة", "السبب"]), left)
 
 
-ACC_COUNTS = ["ريد", "يوز", "نت", P_MONTH, P_ROUTER, P_MIFI, P_BLANK]
+LINE, NET = "ريد ويوز", "نت"
+try:
+    NUM_FMT = "localized" if tuple(int(x) for x in st.__version__.split(".")[:2]) >= (1, 45) else "%d"   # 3,700,000
+except ValueError:
+    NUM_FMT = "%d"
+ITEMS = (P_MONTH, P_ROUTER, P_MIFI, P_BLANK)
+KINDS = (LINE, NET) + ITEMS
+ITEM, COUNT, PRICE, AMOUNT = "الصنف", "العدد", "السعر", "المبلغ"
+try:
+    ITEM_PRICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "item_prices.json")
+except NameError:
+    ITEM_PRICES_FILE = "item_prices.json"
 
 
-def account_money(acc, prices):
-    out = acc.copy()
-    for c, k in (("سعر الريد", "_r"), ("سعر اليوز", "_u"), ("سعر النت", "_n")):
-        out[c] = out[k].map(lambda x: float(prices.get(x, 0)) if x else 0.0)
-    out["المبلغ"] = (out["ريد"] * out["سعر الريد"] + out["يوز"] * out["سعر اليوز"] + out["نت"] * out["سعر النت"]
-                     + sum(out[c] * float(prices[c]) for c in (P_MONTH, P_ROUTER, P_MIFI, P_BLANK)))
-    out["الباقي"] = out["المبلغ"] - out["المسدد"]
-    return out
+def account_table(acc, prices, own):
+    # one table for everything: first the lines and net of every office, under them monthly / router / mifi / blank.
+    # every row has its own price. own = prices changed by hand {id: price}; the others take the general price
+    top, low, seen = [], [], {}
+    for r in acc.to_dict("records"):
+        parts = {}
+        for c, k in (("ريد", "_r"), ("يوز", "_u")):
+            if r[c]:
+                parts[(LINE, r[k])] = parts.get((LINE, r[k]), 0) + r[c]
+        if r["نت"]:
+            parts[(NET, r["_n"])] = r["نت"]
+        parts.update({(it, it): r[it] for it in ITEMS if r[it]})
+        if not parts and r["المسدد"]:
+            parts[(LINE, "")] = 0   # paid without taking anything
+        first = True
+        for (it, kind), n in parts.items():
+            base = (r[T["office_no"]] or name_key(r[T["office_name"]])) + "|" + it
+            seen[base] = seen.get(base, 0) + 1
+            key = base + "|" + str(seen[base])
+            general = float(prices.get(kind, 0)) if kind else 0.0
+            price = float(own.get(key, general))
+            row = [key, kind, general, r["المندوب"], r[T["office_no"]], r[T["office_name"]],
+                   r["الملاحظة"] if it in (LINE, NET) else "", it, n, price, n * price, r["المسدد"] if first else 0.0]
+            first = False
+            (low if it in ITEMS else top).append(row)
+    return pd.DataFrame(top + low, columns=["_id", "_k", "_g", "المندوب", T["office_no"], T["office_name"],
+                                            "الملاحظة", ITEM, COUNT, PRICE, AMOUNT, "المسدد"])
 
 
-def money_by_rep(money):
-    g = money.groupby("المندوب")
-    out = g[ACC_COUNTS + ["المبلغ", "المسدد", "الباقي"]].sum()
-    out.insert(0, "عدد المكاتب", g[T["office_name"]].nunique())
-    return out.sort_values("المبلغ", ascending=False).reset_index()
+REP_SUMS = list(KINDS) + ["المجموع", "المسدد", "الباقي"]
 
 
-def accounts_excel(money, reps, prices):
-    # Excel with live formulas: a price changed in the sheet "الأسعار" changes every total
+def money_by_rep(table, acc):
+    g = table.groupby("المندوب")
+    counts = table.pivot_table(index="المندوب", columns=ITEM, values=COUNT, aggfunc="sum", fill_value=0)
+    out = counts.reindex(columns=list(KINDS), fill_value=0).astype(float)
+    out.columns.name = None
+    out.insert(0, "عدد المكاتب", acc.groupby("المندوب")[T["office_name"]].nunique().reindex(out.index))
+    out["المجموع"], out["المسدد"] = g[AMOUNT].sum(), g["المسدد"].sum()
+    out["الباقي"] = out["المجموع"] - out["المسدد"]
+    return out.sort_values("المجموع", ascending=False).reset_index()
+
+
+def excel_text(x):
+    # text that Excel accepts: no control characters, and never read as a formula
+    if not isinstance(x, str):
+        return x
+    x = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", x)
+    return "'" + x if x.startswith("=") else x
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def accounts_excel(table, reps, prices):
+    # Excel with live formulas. "الأسعار": general prices. "المكاتب": one table with everything,
+    # a price typed over there changes that row only
     import openpyxl
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
     from openpyxl.utils import get_column_letter as L
     wb = openpyxl.Workbook()
     ws_r, ws_a, ws_p = wb.active, wb.create_sheet("المكاتب"), wb.create_sheet("الأسعار")
     ws_r.title = "المندوبين"
-    ready = {"المندوبين": {}, "المكاتب": {}}   # results of the formulas, so any viewer shows them
+    val_r, val_a = {}, {}   # results of the formulas, so any viewer shows them
     names = list(prices)
-    ws_p.append(["الصنف", "السعر"])
+    ws_p.append([ITEM, PRICE])
     for k in names:
         ws_p.append([k, prices[k]])
     cell_of = {k: "'الأسعار'!$B$" + str(i + 2) for i, k in enumerate(names)}
-    heads = ["المندوب", T["office_no"], T["office_name"], "الملاحظة"] + ACC_COUNTS + [
-        "سعر الريد", "سعر اليوز", "سعر النت", "المبلغ", "المسدد", "الباقي"]
+
+    heads = ["المندوب", T["office_no"], T["office_name"], "الملاحظة", ITEM, COUNT, PRICE, AMOUNT, "المسدد"]
     col = {h: L(i + 1) for i, h in enumerate(heads)}
     ws_a.append(heads)
-    for n, row in enumerate(money.to_dict("records"), start=2):
-        ws_a.append([row.get(h) for h in heads])
-        for h, k in (("سعر الريد", "_r"), ("سعر اليوز", "_u"), ("سعر النت", "_n")):
-            if row[k]:
-                ws_a[col[h] + str(n)] = "=" + cell_of[row[k]]
-                ready["المكاتب"][col[h] + str(n)] = row[h]
-        f = "+".join(col[a] + str(n) + "*" + col[b] + str(n)
-                     for a, b in (("ريد", "سعر الريد"), ("يوز", "سعر اليوز"), ("نت", "سعر النت")))
-        f += "".join("+" + col[c] + str(n) + "*" + cell_of[c] for c in (P_MONTH, P_ROUTER, P_MIFI, P_BLANK))
-        ws_a[col["المبلغ"] + str(n)] = "=" + f
-        ws_a[col["الباقي"] + str(n)] = "=" + col["المبلغ"] + str(n) + "-" + col["المسدد"] + str(n)
-        ready["المكاتب"][col["المبلغ"] + str(n)] = row["المبلغ"]
-        ready["المكاتب"][col["الباقي"] + str(n)] = row["الباقي"]
-    last = len(money) + 1
-    r_heads = ["المندوب", "عدد المكاتب"] + ACC_COUNTS + ["المبلغ", "المسدد", "الباقي"]
+    for n, row in enumerate(table.to_dict("records"), start=2):
+        n_ = str(n)
+        ws_a.append([excel_text(row[h]) for h in heads])
+        if row["_k"] in cell_of and row[PRICE] == row["_g"]:
+            ws_a[col[PRICE] + n_] = "=" + cell_of[row["_k"]]
+            val_a[col[PRICE] + n_] = row[PRICE]
+        ws_a[col[AMOUNT] + n_] = "=" + col[COUNT] + n_ + "*" + col[PRICE] + n_
+        val_a[col[AMOUNT] + n_] = row[AMOUNT]
+    last = len(table) + 1
+
+    r_heads = ["المندوب", "عدد المكاتب"] + REP_SUMS
+    rc = {h: L(i + 1) for i, h in enumerate(r_heads)}
     ws_r.append(r_heads)
     recs = reps.to_dict("records")
+
+    def area(h):
+        return "'المكاتب'!$" + col[h] + "$2:$" + col[h] + "$" + str(last)
+
     for n, row in enumerate(recs, start=2):
-        ws_r.append([row[h] for h in r_heads])
-        for i, h in enumerate(r_heads[2:], start=3):
-            a = "'المكاتب'!$" + col["المندوب"] + "$2:$" + col["المندوب"] + "$" + str(last)
-            v = "'المكاتب'!$" + col[h] + "$2:$" + col[h] + "$" + str(last)
-            ws_r[L(i) + str(n)] = "=SUMIF(" + a + ",$A" + str(n) + "," + v + ")"
-            ready["المندوبين"][L(i) + str(n)] = row[h]
-    n = len(recs) + 2
-    ws_r["A" + str(n)] = "المجموع"
-    for i, h in enumerate(r_heads[1:], start=2):
-        ws_r[L(i) + str(n)] = "=SUM(" + L(i) + "2:" + L(i) + str(n - 1) + ")"
-        ready["المندوبين"][L(i) + str(n)] = reps[h].sum()
+        n_ = str(n)
+        ws_r.append([excel_text(row[h]) for h in r_heads])
+        for h in KINDS:
+            ws_r[rc[h] + n_] = ("=SUMIFS(" + area(COUNT) + "," + area("المندوب") + ",$A" + n_ + ","
+                                + area(ITEM) + "," + rc[h] + "$1)")
+        for h, src in (("المجموع", AMOUNT), ("المسدد", "المسدد")):
+            ws_r[rc[h] + n_] = "=SUMIFS(" + area(src) + "," + area("المندوب") + ",$A" + n_ + ")"
+        ws_r[rc["الباقي"] + n_] = "=" + rc["المجموع"] + n_ + "-" + rc["المسدد"] + n_
+        for h in REP_SUMS:
+            val_r[rc[h] + n_] = row[h]
+    end = len(recs) + 2
+    ws_r["A" + str(end)] = "المجموع"
+    for h in r_heads[1:]:
+        ws_r[rc[h] + str(end)] = "=SUM(" + rc[h] + "2:" + rc[h] + str(end - 1) + ")"
+        val_r[rc[h] + str(end)] = reps[h].sum()
+    ws_a.auto_filter.ref = "A1:" + L(len(heads)) + str(last)
+
     thin = Side(style="thin", color="000000")
     for ws in (ws_r, ws_a, ws_p):
         ws.sheet_view.rightToLeft = True
         for line in ws.iter_rows(min_row=1, max_row=ws.max_row, max_col=ws.max_column):
             for c in line:
                 top = c.row == 1
-                bold = top or (ws is ws_r and c.row == n)
-                c.font = Font(size=FONT_SIZE, bold=bold)
+                c.font = Font(size=FONT_SIZE, bold=top or (ws is ws_r and c.row == end))
                 c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
                 c.border = Border(left=thin, right=thin, top=thin, bottom=thin)
-                color = YELLOW if c.column == 1 or (ws is ws_p and not top) else GRAY_HEADER if top else GRAY_BODY
+                can_change = not top and (ws is ws_p or (ws is ws_a and c.column_letter == col[PRICE]))
+                color = YELLOW if c.column == 1 or can_change else GRAY_HEADER if top else GRAY_BODY
                 c.fill = PatternFill("solid", start_color=color, end_color=color)
                 if not top:
                     c.number_format = "#,##0"
         for i in range(1, ws.max_column + 1):
-            ws.column_dimensions[L(i)].width = 32 if ws is ws_p and i == 1 else 18
+            ws.column_dimensions[L(i)].width = 32 if ws is ws_p and i == 1 else 20
         ws.freeze_panes = "B2"
     wb.calculation.fullCalcOnLoad = True
     raw = BytesIO()
     wb.save(raw)
     out = BytesIO()
-    files = {"xl/worksheets/sheet1.xml": ready["المندوبين"], "xl/worksheets/sheet2.xml": ready["المكاتب"]}
+    files = {"xl/worksheets/sheet1.xml": val_r, "xl/worksheets/sheet2.xml": val_a}
     with zipfile.ZipFile(raw) as zi, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zo:
         for item in zi.namelist():
             data = zi.read(item)
             if item in files:
                 vals = files[item]
                 data = re.sub(
-                    r'(<c r="([A-Z]+\d+)"[^>]*><f>[^<]*</f>)<v\s*/>|(<c r="([A-Z]+\d+)"[^>]*><f>[^<]*</f>)<v></v>',
-                    lambda m: (m.group(1) or m.group(3)) + "<v>"
-                    + repr(float(vals.get(m.group(2) or m.group(4), 0))) + "</v>",
+                    r'(<c r="([A-Z]+\d+)"[^>]*><f>[^<]*</f>)(?:<v\s*/>|<v></v>)',
+                    lambda m: m.group(1) + "<v>" + repr(float(vals.get(m.group(2), 0))) + "</v>",
                     data.decode("utf-8")).encode("utf-8")
             zo.writestr(item, data)
     return out.getvalue()
+
+
+def excel_button(label, data, file_name, key):
+    # the page is not run again by the click, so the file is still there when the browser asks for it
+    try:
+        st.download_button(label, data=data, file_name=file_name, mime=XLSX_MIME, key=key, on_click="ignore")
+    except Exception:   # older streamlit
+        st.download_button(label, data=data, file_name=file_name, mime=XLSX_MIME, key=key)
+
+
+def item_prices():
+    # prices changed by hand for one office: kept for the session and in a file
+    if "item_own" not in st.session_state:
+        try:
+            with open(ITEM_PRICES_FILE, "r", encoding="utf-8") as f:
+                st.session_state["item_own"] = {str(k): float(v) for k, v in json.load(f).items()}
+        except Exception:
+            st.session_state["item_own"] = {}
+    return st.session_state["item_own"]
+
+
+def take_item_edits():
+    # reads what was typed in the big table before anything is calculated
+    own = item_prices()
+    key_now, ids = st.session_state.get("item_shown", ("", []))
+    edits = (st.session_state.get(key_now) or {}).get("edited_rows", {}) if key_now else {}
+    changed = False
+    for pos, vals in edits.items():
+        if PRICE in vals and int(pos) < len(ids):
+            (key, general), v = ids[int(pos)], vals[PRICE]
+            if v is None or float(v) == general:
+                changed |= own.pop(key, None) is not None   # empty = back to the general price
+            elif own.get(key) != float(v):
+                own[key] = float(v)
+                changed = True
+    if changed:
+        try:
+            with open(ITEM_PRICES_FILE, "w", encoding="utf-8") as f:
+                json.dump(own, f, ensure_ascii=False)
+        except OSError:
+            pass
+    return own
 
 
 def money_page(ctx):
@@ -2001,7 +2096,7 @@ def money_page(ctx):
     edited = st.data_editor(
         pd.DataFrame({"الصنف": list(start), "السعر": [float(v) for v in start.values()]}),
         hide_index=True, disabled=["الصنف"], key="rep_prices_edit",
-        column_config={"السعر": st.column_config.NumberColumn(min_value=0, step=250, format="%d")})
+        column_config={"السعر": st.column_config.NumberColumn(min_value=0, step=250, format=NUM_FMT)})
     prices = {k: 0.0 if pd.isna(v) else float(v) for k, v in zip(edited["الصنف"], edited["السعر"])}
     if prices != {k: load_rep_prices().get(k, float(v)) for k, v in DEFAULT_PRICES.items()}:
         try:
@@ -2028,24 +2123,37 @@ def money_page(ctx):
     if len(acc) == 0:
         st.info("ماكو سطور بيها مكاتب بهذا الشيت")
         return
-    money = account_money(acc, prices)
-    reps = money_by_rep(money)
+    table = account_table(acc, prices, take_item_edits())
+    reps = money_by_rep(table, acc)
     m = st.columns(3)
-    m[0].metric("المبلغ الكلي", "{:,.0f}".format(money["المبلغ"].sum()))
-    m[1].metric("المسدد", "{:,.0f}".format(money["المسدد"].sum()))
-    m[2].metric("الباقي", "{:,.0f}".format(money["الباقي"].sum()))
+    m[0].metric("المبلغ الكلي", "{:,.0f}".format(reps["المجموع"].sum()))
+    m[1].metric("المسدد", "{:,.0f}".format(reps["المسدد"].sum()))
+    m[2].metric("الباقي", "{:,.0f}".format(reps["الباقي"].sum()))
+    try:
+        excel_button("تحميل حسابات المندوبين (إكسل)", accounts_excel(table, reps, prices),
+                     "reps_accounts.xlsx", "dl_money")
+    except Exception:
+        st.error("ما كدرت أسوي ملف الإكسل، صور هذا الخطأ")
+        st.code(traceback.format_exc())
     if left:
         st.caption("سطور شراء وشوب ما محسوبة: " + str(left))
     if len(check):
         st.warning("سطور لازم تراجعها (" + str(len(check)) + "). الخط اللي ما عرفت سعره محسوب صفر")
-        st.dataframe(check, hide_index=True, use_container_width=True)
+        st.dataframe(check, hide_index=True)
     show_table(reps, commas=True)
-    st.download_button("تحميل حسابات المندوبين (إكسل)", data=accounts_excel(money, reps, prices),
-                       file_name="حسابات المندوبين.xlsx", mime=XLSX_MIME, key="dl_money")
-    st.subheader("حساب مندوب")
-    who = st.selectbox("المندوب", list(reps["المندوب"]), key="money_who")
-    mine = money[money["المندوب"] == who].drop(columns=["سطر", "المندوب", "_r", "_u", "_n"]).reset_index(drop=True)
-    show_table(mine, commas=True)
+
+    st.subheader("كل المكاتب")
+    who = st.selectbox("المندوب", ["كل المندوبين"] + list(reps["المندوب"]), key="money_who")
+    shown = table if who == "كل المندوبين" else table[table["المندوب"] == who].reset_index(drop=True)
+    st.caption("غير أي سعر من خانة السعر، يتغير لهذا المكتب بس. إذا مسحته يرجع للسعر العام")
+    key = "item_edit_" + hashlib.md5("~".join(shown["_id"]).encode("utf-8")).hexdigest()[:10]
+    st.session_state["item_shown"] = (key, list(zip(shown["_id"], shown["_g"])))
+    view = shown.drop(columns=["_id", "_k", "_g"])
+    money_col = st.column_config.NumberColumn(format=NUM_FMT)
+    st.data_editor(view, hide_index=True, key=key, disabled=[c for c in view.columns if c != PRICE],
+                   height=min(35 * (len(view) + 1) + 3, 800),
+                   column_config={PRICE: st.column_config.NumberColumn(min_value=0, step=250, format=NUM_FMT),
+                                  COUNT: money_col, AMOUNT: money_col, "المسدد": money_col})
 
 
 # ===== tab "حسابات المندوبين": top-up =====
@@ -2118,9 +2226,7 @@ def rep_page(ctx):
             n += 1
         used.add(nm)
         sheets.append((nm, rows[rows[T["rep"]] == r].reset_index(drop=True)))
-    st.download_button("تحميل تبب المندوبين (إكسل)",
-                       data=format_excel(table, sheets, first_name="المندوبين", commas=True),
-                       file_name="تبب المندوبين.xlsx", mime=XLSX_MIME, key="dl_reps")
+    excel_button("تحميل تبب المندوبين (إكسل)", format_excel(table, sheets, first_name="المندوبين", commas=True), "تبب المندوبين.xlsx", "dl_reps")
 
 
 # ===== page "عمولات" (its tab is hidden now, call commission_page(page_data) in a tab to bring it back): offices that have a number in the received top-up file + prices of the bundles =====
@@ -2220,9 +2326,7 @@ def commission_page(ctx):
     m3.metric("مجموع العمولة", "{:,.0f}".format(result[COMM].sum()))
     show_table(result, commas=True)
     price_df = pd.DataFrame({T["bundle_lbl"]: cols, COMM_ONE: [prices[c] for c in cols]})
-    st.download_button("تحميل العمولات (إكسل)",
-                       data=format_excel(result, [("الأسعار", price_df)] if cols else None, first_name="عمولات", commas=True),
-                       file_name="عمولات.xlsx", mime=XLSX_MIME, key="dl_comm")
+    excel_button("تحميل العمولات (إكسل)", format_excel(result, [("الأسعار", price_df)] if cols else None, first_name="عمولات", commas=True), "عمولات.xlsx", "dl_comm")
 
 
 def main_page():
@@ -2419,12 +2523,8 @@ def main_page():
                         else:
                             st.info(T["bnd_empty"])
                     if sheets:
-                        st.download_button(
-                            T["download"],
-                            data=format_excel(sheets[0][1], sheets[1:], first_name=sheets[0][0], commas=True),
-                            file_name=report_file_name(),
-                            mime=XLSX_MIME,
-                        )
+                        excel_button(T["download"], format_excel(sheets[0][1], sheets[1:], first_name=sheets[0][0], commas=True),
+                                     report_file_name(), "dl_main")
                 except Exception:
                     st.error(T["err"])
                     st.code(traceback.format_exc())
