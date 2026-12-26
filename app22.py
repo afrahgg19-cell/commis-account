@@ -647,6 +647,9 @@ def compute(agents, bnd):
             b.loc[is_unknown, "label"] = b.loc[is_unknown, "name"].map(first_seen)
             unknown = b.loc[is_unknown, "label"].value_counts().head(8)
             b_unknown = int(is_unknown.sum())
+            # bundles without an office number: not in the office tables, but they count for the investor
+            lost = b[b["key"].isna() & b["label"].notna() & (b["label"] != SKIP_BUNDLE)]
+            BUNDLE_ROWS["no_office"] = lost[["label"]].assign(key="بدون رقم", lfam=lost["sub"].map(line_family_of), bfam=None)
             b = b.dropna(subset=["label", "key"])
             b = b[b["label"] != SKIP_BUNDLE]
 
@@ -1995,15 +1998,22 @@ def money_page(ctx, com_tab):
             rows["kind"], shared = bundle_kinds(rows, lines)
         counted = table.assign(_n=table[COUNT].where(table[ITEM].isin([LINE, NET]), 0))
         base = office_base(counted, "حساب المكتب", AMOUNT, {"عدد الخطوط": "_n", "المسدد": "المسدد"})
+        known = set(ctx["agents"]["key"])
+        added = [k for k in rows["key"].unique() if k not in base.index and k in known]
+        if added:
+            base = add_offices(base, added, ctx["agents"])
         st.markdown("**أسعار العمولات**")
         st.caption("عمولة الباقة الواحدة حسب نوع الخط. الخانة الفارغة تنحسب صفر")
-        rates = rates_editor(KIND_COLS, DEFAULT_RATES, "rates", "rates_edit")
+        rates = rates_editor(KIND_COLS + [K_NONE], DEFAULT_RATES, "rates", "rates_edit")
         cats, free = commission_setup(rows, dict(zip(base.index, base[T["office_name"]])))
         ctx["com"] = {"rows": rows, "cats": cats, "free": free, "lines": lines}
         res = settlement(base, rows, rates, cats, free, lines, "حساب المكتب")
         ctx["rep_out"] = res["out"]
         with settle_box:
             settle_view(res, "rep_settle_who")
+            if added:
+                st.info("مكاتب من ملف الوكلاء مسوية باقات وما مستلمة خطوط بملف المكاتب، انضافت للقائمة: " + str(len(added))
+                        + ". نوع خطها غير معروف، فعمولتها من عمود (" + K_NONE + ") بجدول الأسعار")
             names = [base.at[k, T["office_name"]] for k in shared if k in base.index]
             if names:
                 st.warning("مكاتب نفس نوع الخط عدها قسم مع وقسم بدون. تقرير الباقات ما يبين الباقة على يا خط، "
@@ -2472,6 +2482,17 @@ def office_base(df, account, total, extra):
     return out
 
 
+def add_offices(base, keys, agents_df):
+    # offices that made bundles but took no lines in the offices file: rows with zeros, name and rep from the agents file
+    names = dict(zip(agents_df["key"], agents_df[T["office_name"]]))
+    reps = {k: str(v).strip() for k, v in zip(agents_df["key"], agents_df[T["rep"]]) if not pd.isna(v) and str(v).strip()}
+    by_key = {name_key(r): r for r in base["المندوب"]}   # the same rep written a little differently is one rep
+    extra = pd.DataFrame({c: [0.0] * len(keys) for c in base.columns if c not in (T["office_name"], "المندوب")}, index=keys)
+    extra[T["office_name"]] = ["بدون رقم مكتب" if k == "بدون رقم" else names.get(k, T["unmatched"]) for k in keys]
+    extra["المندوب"] = [by_key.get(name_key(reps.get(k, "")), reps.get(k, REP_NONE)) for k in keys]
+    return pd.concat([base, extra[list(base.columns)]])
+
+
 def investor_page(ctx):
     st.title("حساب المستثمر")
     top_box = st.container()
@@ -2523,9 +2544,16 @@ def investor_page(ctx):
         st.warning("ملاحظة بيها مع وبدون بنفس السطر، انحسب السطر كله بدون. افصلهم بسطرين: " + " ، ".join(both[T["office_name"]].head(15)))
     com = ctx["com"] or {"rows": NO_BUNDLES, "cats": {}, "lines": office_lines(acc)}
     rows_b = com["rows"]
+    if ctx["bundle_lost"] is not None and len(ctx["bundle_lost"]):
+        rows_b = pd.concat([rows_b, ctx["bundle_lost"].assign(kind=K_NONE)], ignore_index=True)
+    net_n = int((~rows_b["lfam"].isin(["red", "use"])).sum())
     rows_b = rows_b[rows_b["lfam"].isin(["red", "use"])]   # only the bundles made on a red or a use line
-    skipped = len(com["rows"]) - len(rows_b)
+    cats = {x: com["cats"].get(x, bundle_cat(x)) for x in rows_b["label"].unique()}
     base = office_base(table, "حساب المستثمر", INV_SUM, {"عدد الخطوط": "عدد الخطوط", INV_TOP: INV_TOP})
+    # every office of the bundles report is here, also when it took no lines in the offices file
+    more = [k for k in rows_b["key"].unique() if k not in base.index]
+    if more:
+        base = add_offices(base, more, ctx["agents"])
     accounts, commissions = st.container(), st.container()
     with commissions:
         st.divider()
@@ -2536,14 +2564,22 @@ def investor_page(ctx):
         view_box = st.container()
         st.markdown("**أسعار العمولات**")
         rates = rates_editor([K_ALL], {K_ALL: INV_RATES}, "inv_rates", "inv_rates_edit")
-        res = settlement(base, rows_b, rates, com["cats"], set(base.index), com["lines"], "حساب المستثمر", fines=False)
+        res = settlement(base, rows_b, rates, cats, set(base.index), com["lines"], "حساب المستثمر", fines=False)
         ctx["inv_out"] = res["out"]
         m[4].metric(COM, "{:,.0f}".format(res["out"][COM].sum()))
         m[5].metric("الصافي", "{:,.0f}".format(res["out"]["الصافي"].sum()))
         with view_box:
             settle_view(res, "settle_who")
-            if skipped:
-                st.caption("باقات على خطوط مو ريد ولا يوز وما انحسبت: " + str(skipped))
+            det = res["det"]
+            free = det[det["الصنف"] == NO_CAT].groupby("الباقة")["العدد"].sum().sort_values(ascending=False)
+            st.caption("باقات انحسبت عمولتها: " + "{:,}".format(int(det["العدد"].sum() - free.sum()))
+                       + " | باقات ريد ويوز ما إلها سعر عمولة: " + "{:,}".format(int(free.sum()))
+                       + " | باقات على خطوط مو ريد ولا يوز: " + "{:,}".format(net_n))
+            if more:
+                st.caption("منها مكاتب مو موجودة بملف المكاتب، حسابها صفر وعمولاتها محسوبة: " + str(len(more)))
+            if len(free):
+                with st.expander("الباقات اللي ما إلها سعر عمولة"):
+                    st.dataframe(pd.DataFrame({"الباقة": list(free.index), "العدد": [str(int(v)) for v in free]}), hide_index=True)
     xlsx = None
     with top_box:
         try:
@@ -2672,7 +2708,11 @@ def company_page(ctx):
         return
     if ctx["bundle_rows"] is None:
         st.warning("تقرير الباقات ما مرفوع، فالعمولات محسوبة صفر والصافي مو صحيح")
-    company_view(company_table(ctx["money"], ctx["rep_out"], ctx["inv_out"]), top_box)
+    table = company_table(ctx["money"], ctx["rep_out"], ctx["inv_out"])
+    out_of = ctx["inv_out"][COM].sum() - table[C_ICOM].sum()
+    if out_of:
+        st.caption("عمولات مستثمر لمكاتب مو موجودة بملف المكاتب، وما داخلة بهذا التبويب: " + "{:,.0f}".format(out_of))
+    company_view(table, top_box)
 
 
 def company_view(table, top_box):
@@ -2817,7 +2857,7 @@ def commission_page(ctx):
 
 def main_page():
     # returns what the tab "عمولات" needs
-    ctx = {"rec": None, "off": None, "cols": {}, "both": 0, "bundle_rows": None, "off_raw": None, "money": None, "com": None, "inv_out": None, "rep_out": None, "parts": None, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
+    ctx = {"rec": None, "off": None, "cols": {}, "both": 0, "bundle_rows": None, "bundle_lost": None, "off_raw": None, "money": None, "com": None, "inv_out": None, "rep_out": None, "parts": None, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
     st.title("التقرير الرئيسي")
 
     c1, c2 = st.columns(2)
@@ -2945,6 +2985,7 @@ def main_page():
                         bundle_df = compute(agents, bnd)
                         ctx["bundles"] = bundle_df
                         ctx["bundle_rows"] = BUNDLE_ROWS.get("rows") if bnd is not None else None
+                        ctx["bundle_lost"] = BUNDLE_ROWS.get("no_office")
                         if bundle_df is not None:
                             sheets.append((T["bnd"], bundle_df))
 
