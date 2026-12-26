@@ -2290,6 +2290,7 @@ def save_commission(part, value):
 
 def rates_editor(kinds, default, part, key):
     # the table of the commissions. kinds = its columns. returns {kind: {bundle: dinar}}
+    key += "_" + hashlib.md5("~".join(list(kinds) + CATS).encode("utf-8")).hexdigest()[:8]   # other columns = another table
     if key + "_start" not in st.session_state:
         old = load_json(RATES_FILE).get(part) or {}
         st.session_state[key + "_start"] = pd.DataFrame(
@@ -3031,6 +3032,22 @@ def main_page():
     return ctx
 
 
+def forget_old_version():
+    # a page that stayed open while the code was changed still holds the tables of the old code: start them again.
+    # the uploaded files stay
+    try:
+        with open(os.path.abspath(__file__), "rb") as f:
+            now = hashlib.md5(f.read()).hexdigest()
+    except (NameError, OSError):
+        return
+    if st.session_state.get("code_version") != now:
+        for k in list(st.session_state.keys()):
+            if str(k).endswith("_start") or k in ("rep_prices", "item_own", "item_shown", "inv_shown"):
+                del st.session_state[k]
+        st.session_state["code_version"] = now
+
+
+forget_old_version()
 tab_main, tab_cmp, tab_rep, tab_inv, tab_comp = st.tabs(
     ["التقرير الرئيسي", "المقارنة", "حسابات المندوبين", "حساب المستثمر", "صافي للشركة"])
 with tab_main:
