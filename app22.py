@@ -2014,7 +2014,6 @@ def money_page(ctx, com_tab):
             st.markdown("**المجموع لكل مندوب**")
             show_table(by_rep.sort_values(COM, ascending=False).reset_index(), commas=True)
         com_down = st.container()
-        ctx["inv_box"] = st.container()
 
     reps = money_by_rep(table, acc)
     for box, c in zip(cards.columns(3), ("المجموع", "المسدد", "الباقي")):
@@ -2125,7 +2124,6 @@ def investor_excel(table, line_price, settle=None):
     more = []
     if settle is not None:
         more = settle_sheets(wb, settle, area(T["office_no"]), {settle["account"]: area(INV_SUM)})
-        wb.active = wb.worksheets.index(wb["المقاصة"])
     thin = Side(style="thin", color="000000")
     for w in (ws, wp):
         w.sheet_view.rightToLeft = True
@@ -2327,7 +2325,7 @@ def commission_setup(rows, title):
     return cats, set(chosen)
 
 
-def settlement(base, rows, rates, cats, free_offices, lines, account):
+def settlement(base, rows, rates, cats, free_offices, lines, account, fines=True):
     # base = one row per office (index = office key) with the account in the column `account`, and "المسدد" if it is paid here.
     # rows = the bundles with the kind of their line. returns {"out": per office, "det": per office and bundle, ...}
     one_rate = list(rates) == [K_ALL]
@@ -2352,15 +2350,17 @@ def settlement(base, rows, rates, cats, free_offices, lines, account):
     out.insert(place, "عدد الباقات", d["العدد"].sum().reindex(out.index).fillna(0).astype(int))
     out.insert(place + 1, COM, d[COM].sum().reindex(out.index).fillna(0).astype(float))
     out["الصافي"] = out[account] - out[COM] - (out["المسدد"] if "المسدد" in out.columns else 0)
-    if len(rows):
+    per = {}
+    if fines and len(rows):
         why = fine_reasons(rows)
         any_fine = pd.concat(why, axis=1).any(axis=1)   # one bundle is one fine, even with two reasons
         per = {w: v.groupby(rows["key"]).sum() for w, v in why.items()}
         out[FINE_N] = any_fine.groupby(rows["key"]).sum().reindex(out.index).fillna(0).astype(int)
-    else:
-        per, out[FINE_N] = {}, 0
-    out.insert(1, FINE, ["عنده غرامة" if n else "" for n in out[FINE_N]])
-    out.insert(2, FINE_WHY, [" ، ".join(w + ": " + str(int(c[k])) for w, c in per.items() if c.get(k, 0)) for k in out.index])
+    elif fines:
+        out[FINE_N] = 0
+    if fines:
+        out.insert(1, FINE, ["عنده غرامة" if n else "" for n in out[FINE_N]])
+        out.insert(2, FINE_WHY, [" ، ".join(w + ": " + str(int(c[k])) for w, c in per.items() if c.get(k, 0)) for k in out.index])
     out.insert(0, "رقم المكتب", list(out.index))
     return {"out": out.reset_index(drop=True), "det": det.drop(columns="_no"), "no": det[det["_no"]], "rates": rates,
             "away": (int(away["n"].sum()) if len(away) else 0, away["key"].nunique()), "account": account}
@@ -2378,7 +2378,7 @@ def settle_view(res, key):
     st.caption("الصافي = " + account + " − العمولات" + (" − المسدد" if "المسدد" in out.columns else ""))
     if who != "كل المكاتب":
         st.caption("نوع الخط: " + one["نوع الخط"].iloc[0])
-        if one[FINE].iloc[0]:
+        if FINE in one.columns and one[FINE].iloc[0]:
             st.error("⚠️ عنده غرامة (" + str(one[FINE_N].iloc[0]) + ") | " + one[FINE_WHY].iloc[0])
         mine = det[det["رقم المكتب"] == who][["الباقة", "نوع الخط", "الصنف", "العدد", COMM_ONE, COM]]
         if len(mine):
@@ -2521,43 +2521,48 @@ def investor_page(ctx):
     both = table[table["الملاحظة"].map(lambda x: "بدون" in name_key(x) and "مع" in name_key(x).split())]
     if len(both):
         st.warning("ملاحظة بيها مع وبدون بنفس السطر، انحسب السطر كله بدون. افصلهم بسطرين: " + " ، ".join(both[T["office_name"]].head(15)))
-    if ctx["com"] is not None:
-        com = ctx["com"]
-        with ctx["inv_box"]:
-            st.divider()
-            st.subheader("عمولات المستثمر")
-            st.caption("نفس العمولة لكل الخطوط، لأن محسوب عليه كلشي")
-            view = st.container()
-            st.markdown("**أسعار عمولات المستثمر**")
-            rates = rates_editor([K_ALL], {K_ALL: INV_RATES}, "inv_rates", "inv_rates_edit")
-            base = office_base(table, "حساب المستثمر", INV_SUM, {"عدد الخطوط": "عدد الخطوط", INV_TOP: INV_TOP})
-            settle = settlement(base, com["rows"], rates, com["cats"], com["free"], com["lines"], "حساب المستثمر")
-            ctx["inv_out"] = settle["out"]
-            with view:
-                settle_view(settle, "settle_who")
-            excel_button("⬇️ تنزيل عمولات المستثمر",
-                         investor_excel(table, line_price, {k: settle[k] for k in ("out", "det", "rates", "account")}),
-                         "investor_commissions.xlsx", "dl_inv_com", True)
-    st.subheader("حساب الخطوط والتبب")
+    com = ctx["com"] or {"rows": NO_BUNDLES, "cats": {}, "lines": office_lines(acc)}
+    rows_b = com["rows"]
+    rows_b = rows_b[rows_b["lfam"].isin(["red", "use"])]   # only the bundles made on a red or a use line
+    skipped = len(com["rows"]) - len(rows_b)
+    base = office_base(table, "حساب المستثمر", INV_SUM, {"عدد الخطوط": "عدد الخطوط", INV_TOP: INV_TOP})
+    accounts, commissions = st.container(), st.container()
+    with commissions:
+        st.divider()
+        st.header("2. جدول العمولات")
+        st.caption("كل الباقات بعمولة بدون تبب، بشرط الخط ريد أو يوز")
+        if ctx["bundle_rows"] is None:
+            st.info("ارفع تقرير الباقات بالتبويب الأول حتى تنحسب العمولات")
+        view_box = st.container()
+        st.markdown("**أسعار العمولات**")
+        rates = rates_editor([K_ALL], {K_ALL: INV_RATES}, "inv_rates", "inv_rates_edit")
+        res = settlement(base, rows_b, rates, com["cats"], set(base.index), com["lines"], "حساب المستثمر", fines=False)
+        ctx["inv_out"] = res["out"]
+        with view_box:
+            settle_view(res, "settle_who")
+            if skipped:
+                st.caption("باقات على خطوط مو ريد ولا يوز وما انحسبت: " + str(skipped))
     xlsx = None
     with top_box:
         try:
-            xlsx = investor_excel(table, line_price)
+            xlsx = investor_excel(table, line_price, {k: res[k] for k in ("out", "det", "rates", "account")})
             excel_button("⬇️ تنزيل حساب المستثمر", xlsx, "investor_account.xlsx", "dl_inv", True)
         except Exception:
             st.error("ما كدرت أسوي ملف الإكسل، صور هذا الخطأ")
             st.code(traceback.format_exc())
-    st.caption("غير السعر لأي مكتب من خانة السعر. إذا مسحته يرجع للسعر العام")
-    key = "inv_edit_" + hashlib.md5("~".join(table["_id"]).encode("utf-8")).hexdigest()[:10]
-    st.session_state["inv_shown"] = (key, list(zip(table["_id"], table["_g"])))
-    view = table.drop(columns=["_id", "_g", "_b"])
-    for c in ("ريد", "يوز", "نت", "عدد الخطوط", INV_LINES, INV_TOP, INV_SUM):
-        view[c] = view[c].map(lambda v: "{:,.0f}".format(v))
-    st.data_editor(view, hide_index=True, key=key, disabled=[c for c in view.columns if c != PRICE],
-                   height=min(35 * (len(view) + 1) + 3, 800),
-                   column_config={PRICE: st.column_config.NumberColumn(min_value=0, step=250, format="%d")})
-    if xlsx is not None:
-        excel_button("⬇️ تنزيل حساب المستثمر", xlsx, "investor_account.xlsx", "dl_inv_end", True)
+    with accounts:
+        st.header("1. جدول الحساب")
+        st.caption("غير السعر لأي مكتب من خانة السعر. إذا مسحته يرجع للسعر العام")
+        key = "inv_edit_" + hashlib.md5("~".join(table["_id"]).encode("utf-8")).hexdigest()[:10]
+        st.session_state["inv_shown"] = (key, list(zip(table["_id"], table["_g"])))
+        view = table.drop(columns=["_id", "_g", "_b"])
+        for c in ("ريد", "يوز", "نت", "عدد الخطوط", INV_LINES, INV_TOP, INV_SUM):
+            view[c] = view[c].map(lambda v: "{:,.0f}".format(v))
+        st.data_editor(view, hide_index=True, key=key, disabled=[c for c in view.columns if c != PRICE],
+                       height=min(35 * (len(view) + 1) + 3, 800),
+                       column_config={PRICE: st.column_config.NumberColumn(min_value=0, step=250, format="%d")})
+        if xlsx is not None:
+            excel_button("⬇️ تنزيل حساب المستثمر", xlsx, "investor_account.xlsx", "dl_inv_end", True)
 
 
 # ===== tab "حسابات المندوبين": top-up =====
@@ -2665,7 +2670,10 @@ def company_page(ctx):
         return
     if ctx["bundle_rows"] is None:
         st.warning("تقرير الباقات ما مرفوع، فالعمولات محسوبة صفر والصافي مو صحيح")
-    table = company_table(ctx["money"], ctx["rep_out"], ctx["inv_out"])
+    company_view(company_table(ctx["money"], ctx["rep_out"], ctx["inv_out"]), top_box)
+
+
+def company_view(table, top_box):
     sums = [C_ACC, C_COM, C_PAID, C_LEFT, C_INV, C_ICOM, C_INET, C_MORE, C_NET]
     by_rep = table.groupby("المندوب")[sums].sum()
     by_rep.insert(0, "عدد المكاتب", table.groupby("المندوب").size())
@@ -2807,7 +2815,7 @@ def commission_page(ctx):
 
 def main_page():
     # returns what the tab "عمولات" needs
-    ctx = {"rec": None, "off": None, "cols": {}, "both": 0, "bundle_rows": None, "off_raw": None, "money": None, "com": None, "inv_box": None, "rep_out": None, "inv_out": None, "parts": None, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
+    ctx = {"rec": None, "off": None, "cols": {}, "both": 0, "bundle_rows": None, "off_raw": None, "money": None, "com": None, "inv_out": None, "rep_out": None, "parts": None, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
     st.title("التقرير الرئيسي")
 
     c1, c2 = st.columns(2)
