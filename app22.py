@@ -15,16 +15,11 @@ st.set_page_config(page_title="Distribution", layout="wide")
 
 T = {
     "bundle_lbl": "الباقة",
-    "title": "\u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u062a\u0648\u0632\u064a\u0639 \u062d\u0633\u0628 \u0627\u0644\u0645\u0643\u062a\u0628",
     "up_agents": "\u0627\u0631\u0641\u0639 \u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0648\u0643\u0644\u0627\u0621",
-    "up_dist": "\u0627\u0631\u0641\u0639 \u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u062a\u0648\u0632\u064a\u0639",
     "sheet": "\u0634\u064a\u062a",
     "agents": "\u0627\u0644\u0648\u0643\u0644\u0627\u0621",
-    "dist": "\u0627\u0644\u062a\u0648\u0632\u064a\u0639",
     "office_name": "\u0627\u0633\u0645 \u0627\u0644\u0645\u0643\u062a\u0628",
     "office_no": "\u0631\u0642\u0645 \u0627\u0644\u0645\u0643\u062a\u0628",
-    "item": "\u0627\u0644\u0635\u0646\u0641",
-    "total": "\u0627\u0644\u0645\u062c\u0645\u0648\u0639",
     "unmatched": "\u063a\u064a\u0631 \u0645\u0637\u0627\u0628\u0642",
     "download": "\u062a\u062d\u0645\u064a\u0644 \u0627\u0644\u0646\u062a\u064a\u062c\u0629 (\u0625\u0643\u0633\u0644)",
     "up_bnd": "\u0627\u0631\u0641\u0639 \u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0628\u0627\u0642\u0627\u062a",
@@ -39,10 +34,6 @@ T = {
     "brand": "\u0628\u0631\u064a\u0642 \u0627\u0644\u0627\u0646\u0648\u0627\u0631",
     "rep": "\u0627\u0633\u0645 \u0627\u0644\u0645\u0646\u062f\u0648\u0628",
     "loading": "\u062c\u0627\u0631\u064a \u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0645\u0644\u0641 (\u0645\u0631\u0629 \u0648\u062d\u062f\u0629 \u0628\u0633)",
-    "key_detect": "\u062a\u0645 \u0627\u0643\u062a\u0634\u0627\u0641 \u0623\u0639\u0645\u062f\u0629 \u0631\u0642\u0645 \u0627\u0644\u0645\u0643\u062a\u0628 \u062a\u0644\u0642\u0627\u0626\u064a\u0627\u064b \u0644\u0623\u0646 B \u0648 F \u0645\u0627 \u062a\u0637\u0627\u0628\u0642\u0648\u0627",
-    "key_none": "\u0645\u0627 \u0641\u064a \u0623\u064a \u0631\u0642\u0645 \u0645\u0643\u062a\u0628 \u0645\u0634\u062a\u0631\u0643 \u0628\u064a\u0646 \u0627\u0644\u0648\u0643\u0644\u0627\u0621 \u0648\u0627\u0644\u062a\u0648\u0632\u064a\u0639",
-    "up_live": "\u0627\u0631\u0641\u0639 \u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0627\u064a\u0641 \u0633\u062a\u0648\u0643",
-    "live": "\u0627\u0644\u0627\u064a\u0641 \u0633\u062a\u0648\u0643",
     "bnd_typed": "\u0635\u0641\u0648\u0641 \u0646\u0648\u0639 \u062e\u0637\u0647\u0627 \u0645\u0639\u0631\u0648\u0641 (\u0645\u0646 \u0639\u0645\u0648\u062f H)",
     "bnd_drop": "\u0628\u0627\u0642\u0627\u062a \u0627\u0646\u0641\u0635\u0644\u062a \u0644\u062d\u0642\u0644 \u0645\u0646\u0641\u0635\u0644 (\u062e\u0637 \u0631\u064a\u062f \u0645\u0633\u0648\u064a \u064a\u0648\u0632 / \u062e\u0637 \u064a\u0648\u0632 \u0645\u0633\u0648\u064a \u0631\u064a\u062f)",
     "mm_red_use": "\u062e\u0637 \u0631\u064a\u062f \u0645\u0633\u0648\u064a \u064a\u0648\u0632",
@@ -53,29 +44,8 @@ T = {
     "q_required": "\u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0648\u0643\u0644\u0627\u0621 \u0625\u062c\u0628\u0627\u0631\u064a\u060c \u0627\u0631\u0641\u0639\u0647 \u062d\u062a\u0649 \u064a\u0634\u062a\u063a\u0644 \u0627\u0644\u062d\u0633\u0627\u0628 (\u0628\u0627\u0642\u064a \u0627\u0644\u062a\u0642\u0627\u0631\u064a\u0631 \u0627\u062e\u062a\u064a\u0627\u0631\u064a\u0629)",
 }
 
-RED = "\u0631\u064a\u062f"
-USE = "\u064a\u0648\u0632"
-MONTHLY = "\u0646\u062a \u0634\u0647\u0631\u064a"
-DAILY = "\u0646\u062a \u064a\u0648\u0645\u064a"
-BIG_ROUTER = "\u0631\u0627\u0648\u062a\u0631 \u0643\u0628\u064a\u0631"
-SMALL_MIFI = "\u0631\u0627\u0648\u062a\u0631 \u0635\u063a\u064a\u0631"
-USE_1M = "\u062e\u0637 \u064a\u0648\u0632 \u0645\u0644\u064a\u0648\u0646\u064a"
-BLANK_LBL = "\u0628\u0644\u0627\u0646\u0643"
-
-item_map = {
-    "pre-paid sim card - type2": RED,
-    "pre-paid sim card": RED,
-    "youth line sim card": USE,
-    "white list usim preloaded with iqd 40000": MONTHLY,
-    "gprs sim card with package": DAILY,
-    "gprs sim card with tozed cpe cat6": BIG_ROUTER,
-    "gprs sim card with mifi huawei cat4": SMALL_MIFI,
-    "nms-1 million coin silver": USE_1M,
-}
 
 # ===== monthly distribution sheet settings =====
-M_ITEMS = [RED, USE, USE_1M, DAILY, MONTHLY, BIG_ROUTER, SMALL_MIFI]
-M_STATUSES = ["distributed", "activated", "active"]
 
 # ===== Bundles report (A = office number, H = sub-type) =====
 BND_OFFICE_COL = 0   # bundles: A = office number (matched with agents B)
@@ -331,41 +301,6 @@ def letters_in(vals):
     return vals.map(lambda x: re.search(r"[A-Za-z\u0600-\u06FF]", str(x)) is not None)
 
 
-def text_columns(df, key_idx):
-    # columns (among the first 8) that mostly hold names (contain letters), without the key column
-    found = []
-    for i in range(min(df.shape[1], 8)):
-        if i == key_idx:
-            continue
-        vals = df.iloc[:, i].dropna().astype(str).head(50)
-        if len(vals) == 0:
-            continue
-        with_letters = letters_in(vals).sum()
-        if with_letters >= 0.6 * len(vals):
-            found.append(i)
-    return found
-
-
-def find_key_columns(agents, dist):
-    # fallback when B (agents) and F (distribution) share no numbers:
-    # find the two columns that share the most office numbers
-    a_sets = {}
-    for i in range(min(agents.shape[1], 10)):
-        a_sets[i] = set(agents.iloc[:, i].apply(office_key).dropna())
-    d_sets = {}
-    for j in range(min(dist.shape[1], 12)):
-        d_sets[j] = set(dist.iloc[:, j].apply(office_key).dropna())
-    best = (0, 1, 5)
-    for i, a_set in a_sets.items():
-        if len(a_set) == 0:
-            continue
-        for j, d_set in d_sets.items():
-            n = len(a_set & d_set)
-            if n > best[0]:
-                best = (n, i, j)
-    return best
-
-
 def detect_kind(raw):
     head = raw[:2048]
     if head[:4] == b"PK\x03\x04":
@@ -419,17 +354,6 @@ def load_report(file, label):
     except Exception as e:
         st.error(T["read_fail"] + " (" + label + ", " + kind + "): " + str(e))
         return None
-
-
-def read_dates(col):
-    # pandas guesses one format from the first row; rows written differently (with / without time)
-    # would be lost, so year-first dates that failed are read again one by one
-    out = pd.to_datetime(col, errors="coerce")
-    left = out.isna() & col.astype(str).str.match(r"\s*\d{4}-\d{1,2}-\d{1,2}")
-    if left.any():
-        out = out.copy()
-        out[left] = pd.to_datetime(col[left], format="mixed", errors="coerce")
-    return out
 
 
 def norm_name(x):
@@ -687,71 +611,10 @@ def fill_keys_by_name(df, keys, agents_df, label, name_col=None):
 BUNDLE_ROWS = {}
 
 
-def compute(agents, dist, bnd=None, live=None, period=None):
-    # period = (first day, last day) of the wanted distribution (both included).
-    # returns (distribution table, bundles table); each one can be None
-    a_idx = 1   # agents: B = office number
-    d_idx = 5   # distribution: F = office number
-    have_agents = agents is not None
-    have_dist = dist is not None
-    if not have_agents:
-        agents = pd.DataFrame({i: pd.Series(dtype=str) for i in range(3)})
-    if not have_dist:
-        dist = pd.DataFrame({i: pd.Series(dtype=str) for i in range(9)})
-    a_keys = agents.iloc[:, a_idx].apply(office_key)
-    d_keys = dist.iloc[:, d_idx].apply(office_key)
-    if have_agents and have_dist and len(set(a_keys.dropna()) & set(d_keys.dropna())) == 0:
-        n_best, bi, bj = find_key_columns(agents, dist)
-        n_names = find_name_col(dist, NameMatcher(simple_agents(agents)))[1]
-        if n_best > n_names:
-            a_idx = bi
-            d_idx = bj
-            a_keys = agents.iloc[:, a_idx].apply(office_key)
-            st.warning(
-                T["key_detect"] + ": " + T["agents"] + " = " + letter_of(a_idx)
-                + " | " + T["dist"] + " = " + letter_of(d_idx)
-            )
-        elif n_names == 0:
-            st.warning(
-                T["key_none"]
-                + " | " + T["agents"] + " (B): " + str(agents.iloc[:3, 1].tolist()) + " -> " + str(a_keys.head(3).tolist())
-                + " | " + T["dist"] + " (F): " + str(dist.iloc[:3, 5].tolist()) + " -> " + str(d_keys.head(3).tolist())
-            )
-
-    if a_idx == 1:
-        name_idx = 0
-        rep_idx = 2
-    else:
-        txt = text_columns(agents, a_idx)
-        if len(txt) > 0:
-            name_idx = txt[0]
-        else:
-            name_idx = 0 if a_idx != 0 else 1
-        if len(txt) > 1:
-            rep_idx = txt[1]
-        else:
-            rep_idx = None
-    if rep_idx is not None and agents.shape[1] > rep_idx:
-        rep_vals = agents.iloc[:, rep_idx]
-    else:
-        rep_vals = ""
-    agents_df = pd.DataFrame({
-        "key": a_keys,
-        T["office_name"]: agents.iloc[:, name_idx],
-        T["rep"]: rep_vals,
-    })
-    agents_df = agents_df.dropna(subset=["key"]).drop_duplicates("key")
-
-    d = pd.DataFrame({
-        "line": dist.iloc[:, 0].astype(str).str.strip(),
-        "item": dist.iloc[:, 2].astype(str).str.strip().str.lower(),
-        "status": dist.iloc[:, 4].astype(str).str.strip().str.lower(),
-        "key": dist.iloc[:, d_idx].apply(office_key),
-        "date": read_dates(dist.iloc[:, 8]),
-    })
-
-    if have_dist:
-        d["key"] = fill_keys_by_name(dist, d["key"], agents_df, T["dist"])
+def compute(agents, bnd):
+    # the bundles table: one row per office, one column per bundle
+    have_agents = True
+    agents_df = simple_agents(agents)
 
     bnd_msg = None
     bnd_warn = None
@@ -854,64 +717,11 @@ def compute(agents, dist, bnd=None, live=None, period=None):
                 + " | " + T["bnd_drop"] + ": " + str(b_drop_ru) + " / " + str(b_drop_ur)
             )
 
-    # ===== distribution of the chosen period only =====
-    # same line (column A) repeated anywhere in the file -> it counts once, on its latest date only,
-    # then keep statuses distributed + activated + active, ALL item types (unknown ones keep their own name)
-    dist_df = None
-    if have_dist:
-        bad_dates = int(d["date"].isna().sum())
-        p0 = pd.Timestamp(period[0]).normalize()
-        p1 = pd.Timestamp(period[1]).normalize() + pd.Timedelta(days=1)
-        in_p = (d["date"] >= p0) & (d["date"] < p1)
-        rows_period = int(in_p.sum())
-        m = d.dropna(subset=["date"]).copy()
-        m["lkey"] = m["line"].map(lambda s_: last10(s_) or s_)
-        m = m.sort_values("date", kind="stable").drop_duplicates(subset="lkey", keep="last")
-        m = m[(m["date"] >= p0) & (m["date"] < p1)].copy()
-        rows_dup = rows_period - len(m)
-        m = m[m["status"].isin(M_STATUSES)].copy()
-        live_removed = 0
-        if live is not None:
-            live_set = set(live.iloc[:, 0].apply(last10).dropna())
-            in_live = m["lkey"].isin(live_set)
-            live_removed = int(in_live.sum())
-            m = m[~in_live].copy()
-        no_key = int(m["key"].isna().sum())
-        raw_item = m["item"].replace({"": BLANK_LBL, "nan": BLANK_LBL, "none": BLANK_LBL})
-        m[T["item"]] = m["item"].map(item_map).fillna(raw_item)
-        m = m.dropna(subset=["key"])
-        if m.empty:
-            st.error("ما لقيت توزيع بهذي الفترة، تأكد من الشهر أو التواريخ")
-        else:
-            mt = pd.crosstab(m["key"], m[T["item"]])
-            for col in M_ITEMS:
-                if col not in mt.columns:
-                    mt[col] = 0
-            mt = mt[M_ITEMS + [c for c in mt.columns if c not in M_ITEMS]]
-            mt.columns.name = None
-            mt[T["total"]] = mt.sum(axis=1)
-            mt = mt.sort_values(T["total"], ascending=False)
-            mt.index.name = T["office_no"]
-            mt = mt.reset_index()
-            m_names = dict(zip(agents_df["key"], agents_df[T["office_name"]]))
-            m_reps = dict(zip(agents_df["key"], agents_df[T["rep"]]))
-            mt.insert(0, T["office_name"], mt[T["office_no"]].map(m_names).fillna(T["unmatched"]))
-            mt.insert(2, T["rep"], mt[T["office_no"]].map(m_reps).fillna("").astype(str))
-            dist_df = mt
-            st.success("عدد المكاتب: " + str(len(mt)) + " | مجموع الخطوط الموزعة: " + str(int(mt[T["total"]].sum())))
-        info = "صفوف الفترة: " + str(rows_period) + " | مكررة انشالت: " + str(rows_dup)
-        if live is not None:
-            info += " | انشالت لأنها بالايف ستوك: " + str(live_removed)
-        if no_key:
-            info += " | بدون رقم مكتب: " + str(no_key)
-        if bad_dates:
-            info += " | تواريخ غير مقروءة بالملف: " + str(bad_dates)
-        st.info(info)
     if bnd_msg is not None:
         st.info(bnd_msg)
     if bnd_warn is not None:
         st.warning(bnd_warn)
-    return dist_df, bundle_df
+    return bundle_df
 
 
 # ===== formatting settings (change here) =====
@@ -2163,6 +1973,7 @@ def money_page(ctx):
         return
     table = account_table(acc, prices, take_item_edits())
     reps = money_by_rep(table, acc)
+    ctx["money"] = table
     m = st.columns(3)
     m[0].metric("المبلغ الكلي", "{:,.0f}".format(reps["المجموع"].sum()))
     m[1].metric("المسدد", "{:,.0f}".format(reps["المسدد"].sum()))
@@ -2619,6 +2430,7 @@ def investor_page(ctx):
     if len(both):
         st.warning("ملاحظة بيها مع وبدون بنفس السطر، انحسب السطر كله بدون. افصلهم بسطرين: " + " ، ".join(both[T["office_name"]].head(15)))
     settle = settle_part(ctx, table, acc, settle_box)
+    ctx["settle"] = (table, settle[0] if settle is not None else None)
     st.subheader("حساب الخطوط والتبب")
     xlsx = None
     with top_box:
@@ -2645,8 +2457,8 @@ def investor_page(ctx):
 REP_NONE = "بدون مندوب"
 
 
-def rep_accounts(rec, off, dist_df, agents_df):
-    # returns (one row per rep, one row per office). rec or dist_df can be None
+def rep_accounts(rec, off, agents_df):
+    # returns (one row per rep, one row per office). rec can be None
     has_rec = rec is not None
     t, _ = topup_compare(rec if has_rec else off.iloc[0:0], off, agents_df)
     rows = pd.DataFrame({
@@ -2655,15 +2467,6 @@ def rep_accounts(rec, off, dist_df, agents_df):
     })
     if has_rec:
         rows["من الشركة"], rows["الفرق"], rows["الحالة"] = t["من الشركة"], t["الفرق"], t["الحالة"]
-    if dist_df is not None:
-        lines = dist_df.set_index(T["office_no"])
-        extra = lines[~lines.index.isin(rows[T["office_no"]])].reset_index()
-        if len(extra):
-            more = extra[[T["rep"], T["office_no"], T["office_name"]]].copy()
-            for c in rows.columns[3:]:
-                more[c] = "" if c == "الحالة" else 0
-            rows = pd.concat([rows, more[list(rows.columns)]], ignore_index=True)
-        rows["الخطوط الموزعة"] = rows[T["office_no"]].map(lines[T["total"]]).fillna(0).astype(int)
     # the same rep written a little differently is one rep
     first = {}
     for r in rows[T["rep"]]:
@@ -2671,7 +2474,7 @@ def rep_accounts(rec, off, dist_df, agents_df):
     rows[T["rep"]] = [first[name_key(r)] if name_key(r) else REP_NONE for r in rows[T["rep"]]]
     g = rows.groupby(T["rep"])
     out = pd.DataFrame({"عدد المكاتب": g.size()})
-    for c in ("التبب بملف المكاتب", "من الشركة", "الفرق", "الخطوط الموزعة"):
+    for c in ("التبب بملف المكاتب", "من الشركة", "الفرق"):
         if c in rows.columns:
             out[c] = g[c].sum()
     if has_rec:
@@ -2682,18 +2485,22 @@ def rep_accounts(rec, off, dist_df, agents_df):
 
 def rep_page(ctx):
     st.title("حسابات المندوبين")
-    if st.radio("العرض", ["الفلوس", "التبب"], horizontal=True, key="rep_view") == "الفلوس":
+    tab_money, tab_top = st.tabs(["الفلوس", "التبب"])
+    with tab_money:
         money_page(ctx)
-        return
+    with tab_top:
+        rep_topup(ctx)
+
+
+def rep_topup(ctx):
     if ctx.get("off_all") is None or ctx.get("agents") is None:
         st.info("ارفع بالتبويب الأول ملف الوكلاء و" + TBB_OFF + " حتى تطلع حسابات المندوبين")
         return
-    table, rows = rep_accounts(ctx["rec_all"], ctx["off_all"], ctx["dist"], ctx["agents"])
+    table, rows = rep_accounts(ctx["rec_all"], ctx["off_all"], ctx["agents"])
     if len(table) == 0:
         st.info("ماكو مكاتب بالملف")
         return
-    st.caption("بدون الشراء والشوب. التبب للملف كله"
-               + (" | الخطوط الموزعة: " + ctx["period"] if ctx["dist"] is not None else ""))
+    st.caption("بدون الشراء والشوب. التبب للملف كله")
     m = st.columns(3)
     m[0].metric("عدد المندوبين", int((table[T["rep"]] != REP_NONE).sum()))
     m[1].metric("عدد المكاتب", int(table["عدد المكاتب"].sum()))
@@ -2712,6 +2519,88 @@ def rep_page(ctx):
         used.add(nm)
         sheets.append((nm, rows[rows[T["rep"]] == r].reset_index(drop=True)))
     excel_button("تحميل تبب المندوبين (إكسل)", format_excel(table, sheets, first_name="المندوبين", commas=True), "تبب المندوبين.xlsx", "dl_reps")
+
+
+# ===== tab "صافي للشركة": the two accounts of every office side by side =====
+C_INV, C_COM, C_PAID, C_NET = "المبلغ الكلي للمستثمر", "العمولات", "المسدد", "الصافي"
+C_REP, C_LEFT = "حساب المندوبين", "باقي على المكتب"
+
+
+def company_table(money, inv, out):
+    # one row per office. money = rows of the rep accounts, inv / out = the investor lines and the settlement (or None)
+    names, reps, a, p, i, c = {}, {}, {}, {}, {}, {}
+
+    def key_of(r):
+        return r[T["office_no"]] or name_key(r[T["office_name"]])
+
+    for r in inv.to_dict("records"):
+        k = key_of(r)
+        names.setdefault(k, r[T["office_name"]])
+        reps.setdefault(k, r["المندوب"])
+        i[k] = i.get(k, 0) + r[INV_SUM]
+    if out is not None:
+        c = dict(zip(out["رقم المكتب"], out["العمولات"]))
+    for r in money.to_dict("records"):
+        k = key_of(r)
+        names.setdefault(k, r[T["office_name"]])
+        reps.setdefault(k, r["المندوب"])
+        a[k] = a.get(k, 0) + r[AMOUNT]
+        p[k] = p.get(k, 0) + r["المسدد"]
+    t = pd.DataFrame({"المندوب": reps}).reindex(list(names))
+    t.insert(1, T["office_no"], [k if str(k).isdigit() else "" for k in names])
+    t.insert(2, T["office_name"], list(names.values()))
+    for col, vals in ((C_INV, i), (C_COM, c), (C_PAID, p)):
+        t[col] = [float(vals.get(k, 0)) for k in names]
+    t[C_NET] = t[C_INV] - t[C_COM] - t[C_PAID]
+    t[C_REP] = [float(a.get(k, 0)) for k in names]
+    t[C_LEFT] = t[C_REP] - t[C_PAID]
+    return t.sort_values(C_NET, ascending=False, kind="stable").reset_index(drop=True)
+
+
+def company_page(ctx):
+    st.title("صافي للشركة")
+    top_box = st.container()
+    if ctx["money"] is None or ctx["settle"] is None:
+        st.info("ارفع بالتبويب الأول ملف الوكلاء و" + TBB_OFF + " وتقرير الباقات حتى يطلع الصافي")
+        return
+    inv, out = ctx["settle"]
+    if out is None:
+        st.warning("تقرير الباقات ما مرفوع، فالعمولات محسوبة صفر")
+    table = company_table(ctx["money"], inv, out)
+    sums = [C_INV, C_COM, C_PAID, C_NET, C_REP, C_LEFT]
+    by_rep = table.groupby("المندوب")[sums].sum()
+    by_rep.insert(0, "عدد المكاتب", table.groupby("المندوب").size())
+    by_rep = by_rep.sort_values(C_NET, ascending=False).reset_index()
+    names = {n: (a + " - " + b if b else a) for n, (a, b) in enumerate(zip(table[T["office_name"]], table[T["office_no"]]))}
+    c1, c2 = st.columns(2)
+    who = c1.selectbox("المندوب", ["كل المندوبين"] + list(by_rep["المندوب"]), key="comp_rep")
+    rows = table if who == "كل المندوبين" else table[table["المندوب"] == who]
+    pick = c2.selectbox("اكتب اسم المكتب أو رقمه", ["كل المكاتب"] + list(rows.index), key="comp_office",
+                        format_func=lambda n: names.get(n, n))
+    if pick != "كل المكاتب":
+        rows = rows.loc[[pick]]
+    m = st.columns(4)
+    for box, col in zip(m, (C_INV, C_COM, C_PAID, C_NET)):
+        box.metric(col, "{:,.0f}".format(rows[col].sum()))
+    st.caption("الصافي = المبلغ الكلي للمستثمر − العمولات − المسدد")
+    n = st.columns(4)
+    n[0].metric(C_REP, "{:,.0f}".format(rows[C_REP].sum()))
+    n[1].metric(C_LEFT, "{:,.0f}".format(rows[C_LEFT].sum()))
+    st.caption("للمقارنة، من تبويب حسابات المندوبين: الباقي على المكتب = حساب المندوبين − المسدد")
+    show_table(rows.reset_index(drop=True), commas=True)
+    if pick == "كل المكاتب" and who == "كل المندوبين":
+        st.subheader("المجموع لكل مندوب")
+        show_table(by_rep, commas=True)
+
+    def with_total(df):
+        last = {x: df[x].sum() if x in sums or x == "عدد المكاتب" else "" for x in df.columns}
+        last[df.columns[0]] = "المجموع"
+        return pd.concat([df, pd.DataFrame([last])], ignore_index=True)
+
+    with top_box:
+        excel_button("⬇️ تنزيل صافي الشركة",
+                     format_excel(with_total(table), [("المندوبين", with_total(by_rep))], first_name="صافي للشركة", commas=True),
+                     "company_net.xlsx", "dl_comp", True)
 
 
 # ===== page "عمولات" (its tab is hidden now, call commission_page(page_data) in a tab to bring it back): offices that have a number in the received top-up file + prices of the bundles =====
@@ -2816,19 +2705,14 @@ def commission_page(ctx):
 
 def main_page():
     # returns what the tab "عمولات" needs
-    ctx = {"rec": None, "off": None, "cols": {}, "both": 0, "bundle_rows": None, "off_raw": None, "dist": None, "parts": None, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
-    st.title(T["title"])
+    ctx = {"rec": None, "off": None, "cols": {}, "both": 0, "bundle_rows": None, "off_raw": None, "money": None, "settle": None, "parts": None, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
+    st.title("التقرير الرئيسي")
 
     c1, c2 = st.columns(2)
-    c3, c4 = st.columns(2)
     with c1:
         agents_file = st.file_uploader(T["up_agents"], key="agents")
     with c2:
-        dist_file = st.file_uploader(T["up_dist"], key="dist")
-    with c3:
         bnd_file = st.file_uploader(T["up_bnd"], key="bnd")
-    with c4:
-        live_file = st.file_uploader(T["up_live"], key="live")
     c5, c6 = st.columns(2)
     with c5:
         rec_file = st.file_uploader("ارفع ملف " + TBB_REC, key="tbb_rec")
@@ -2839,9 +2723,7 @@ def main_page():
         st.info(T["q_required"])
     else:
         agents = None
-        dist = None
         bnd = None
-        live = None
         tbb_rec = None
         tbb_off = None
 
@@ -2850,21 +2732,11 @@ def main_page():
                 sh = load_report(agents_file, T["agents"])
                 if sh is not None:
                     agents = pick_sheet(sh, T["agents"])
-        if dist_file is not None:
-            with c2:
-                sh = load_report(dist_file, T["dist"])
-                if sh is not None:
-                    dist = pick_sheet(sh, T["dist"])
         if bnd_file is not None:
-            with c3:
+            with c2:
                 sh = load_report(bnd_file, T["bnd"])
                 if sh is not None:
                     bnd = pick_sheet(sh, T["bnd"])
-        if live_file is not None:
-            with c4:
-                sh = load_report(live_file, T["live"])
-                if sh is not None:
-                    live = pick_sheet(sh, T["live"])
         if rec_file is not None:
             with c5:
                 sh = load_report(rec_file, TBB_REC)
@@ -2882,15 +2754,9 @@ def main_page():
                 if agents is not None:
                     st.write(T["agents"])
                     st.dataframe(agents.head(5))
-                if dist is not None:
-                    st.write(T["dist"])
-                    st.dataframe(dist.head(5))
                 if bnd is not None:
                     st.write(T["bnd"])
                     st.dataframe(bnd.head(5))
-                if live is not None:
-                    st.write(T["live"])
-                    st.dataframe(live.head(5))
                 if tbb_rec is not None:
                     st.write(TBB_REC)
                     st.dataframe(tbb_rec.head(5))
@@ -2946,8 +2812,6 @@ def main_page():
                 show_parts(ctx["parts"])
 
             date_sets = []
-            if dist is not None:
-                date_sets.append(read_dates(dist.iloc[:, 8]))
             if off_rows is not None and off_dated:
                 date_sets.append(off_rows["date"])
             if rec_rows is not None and rec_dated:
@@ -2957,7 +2821,7 @@ def main_page():
                 period, period_name = pick_period(pd.concat(date_sets, ignore_index=True), date_sets[0])
             blocked = bool(date_sets) and period is None
 
-            if all(x is None for x in (dist, bnd, tbb_rec, tbb_off)):
+            if all(x is None for x in (bnd, tbb_rec, tbb_off)):
                 st.info("ارفع أي ملف ثاني والنتيجة تطلع مباشرة")
             elif not blocked:
                 try:
@@ -2965,13 +2829,10 @@ def main_page():
                     ctx["agents"] = agents_df
                     ctx["period"] = period_name or ""
                     ctx["rec_all"], ctx["off_all"] = rec_rows, off_rows
-                    if dist is not None or bnd is not None:
-                        dist_df, bundle_df = compute(agents, dist, bnd, live, period)
-                        if dist_df is not None:
-                            sheets.append(("توزيع " + period_name, dist_df))
+                    if bnd is not None:
+                        bundle_df = compute(agents, bnd)
                         ctx["bundles"] = bundle_df
                         ctx["bundle_rows"] = BUNDLE_ROWS.get("rows") if bnd is not None else None
-                        ctx["dist"] = dist_df
                         if bundle_df is not None:
                             sheets.append((T["bnd"], bundle_df))
 
@@ -3017,7 +2878,8 @@ def main_page():
     return ctx
 
 
-tab_main, tab_cmp, tab_rep, tab_inv = st.tabs(["التقرير الرئيسي", "المقارنة", "حسابات المندوبين", "حساب المستثمر"])
+tab_main, tab_cmp, tab_rep, tab_inv, tab_comp = st.tabs(
+    ["التقرير الرئيسي", "المقارنة", "حسابات المندوبين", "حساب المستثمر", "صافي للشركة"])
 with tab_main:
     page_data = main_page()
 with tab_cmp:
@@ -3026,3 +2888,5 @@ with tab_rep:
     rep_page(page_data)
 with tab_inv:
     investor_page(page_data)
+with tab_comp:
+    company_page(page_data)
