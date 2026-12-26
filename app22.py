@@ -1981,7 +1981,9 @@ def money_page(ctx, com_tab):
     cards, info, reps_box, offices = st.container(), st.container(), st.container(), st.container()
 
     with com_tab:
-        # commissions: their own view, apart from the accounts
+        # commissions: their own table, apart from the accounts
+        st.divider()
+        st.header("2. جدول العمولات")
         st.subheader("عمولات المكاتب")
         settle_box = st.container()
         lines = office_lines(acc)
@@ -2017,7 +2019,7 @@ def money_page(ctx, com_tab):
     reps = money_by_rep(table, acc)
     for box, c in zip(cards.columns(3), ("المجموع", "المسدد", "الباقي")):
         box.metric("المبلغ الكلي" if c == "المجموع" else c, "{:,.0f}".format(reps[c].sum()))
-    cards.caption("الباقي = المبلغ الكلي − المسدد. العمولات بتبويب لوحدها")
+    cards.caption("الباقي = المبلغ الكلي − المسدد. جدول العمولات جوّه بنفس الصفحة")
     xlsx = None
     with top_box:
         try:
@@ -2590,9 +2592,13 @@ def rep_accounts(rec, off, agents_df):
 
 def rep_page(ctx):
     st.title("حسابات المندوبين")
-    tab_money, tab_com, tab_top = st.tabs(["الحسابات", "العمولات", "التبب"])
+    tab_money, tab_top = st.tabs(["الحسابات والعمولات", "التبب"])
     with tab_money:
-        money_page(ctx, tab_com)
+        accounts = st.container()
+        commissions = st.container()   # the second table, under the accounts on the same page
+        with accounts:
+            st.header("1. جدول الحسابات")
+            money_page(ctx, commissions)
     with tab_top:
         rep_topup(ctx)
 
