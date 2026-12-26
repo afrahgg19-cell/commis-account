@@ -523,11 +523,19 @@ def detect_bundle_col(b):
     return best, best_score
 
 
-def pick_sheet(sheets, label):
+def pick_sheet(sheets, label, wanted=None):
     names = list(sheets.keys())
     if len(names) == 1:
         return sheets[names[0]]
-    chosen = st.selectbox(T["sheet"] + " " + label, names, key="sheet_" + label)
+    first = 0
+    if wanted is not None:
+        # open on the first sheet that has the wanted header in its first rows
+        for i, nm in enumerate(names):
+            top = [list(sheets[nm].columns)] + sheets[nm].head(15).values.tolist()
+            if any(wanted(x) for row in top for x in row if not pd.isna(x)):
+                first = i
+                break
+    chosen = st.selectbox(T["sheet"] + " " + label, names, index=first, key="sheet3_" + label + str(first))
     return sheets[chosen]
 
 
@@ -1143,13 +1151,13 @@ SHOP_NUMBERS = {"7722182818": "شوب"}
 def is_received_head(h):
     # the header "التبب المستلم", also when written a little differently
     k = name_key(h)
-    return "تبب" in k and "مستلم" in k
+    return "تبب" in k and "مستلم" in k and not any(w in k for w in ("سعر", "عموله", "عدد", "باقي", "فرق"))
 THOUSANDS_LIMIT = 100000   # offices file: 7000 means 7,000,000. bigger written numbers are taken as they are
 TBB_SUM = "ملخص الرصيد"
 
 AMOUNT_WORDS = [("amount", 10), ("مبلغ", 10), ("value", 8), ("قيمة", 8), ("القيمه", 8), ("topup", 6), ("top up", 6),
                 ("top-up", 6), ("recharge", 6), ("credit", 6), ("تبب", 6), ("رصيد", 5), ("total", 4), ("مجموع", 4)]
-NOT_AMOUNT_WORDS = ["balance", "before", "after", "قبل", "بعد", "msisdn", "phone", "mobile", "number", "code",
+NOT_AMOUNT_WORDS = ["سعر", "price", "balance", "before", "after", "قبل", "بعد", "msisdn", "phone", "mobile", "number", "code",
                     "serial", "رقم", "هاتف", "تسلسل", "كود", "count", "عدد", "discount", "tax", "fee", "عمولة"]
 DATE_WORDS = ["date", "time", "تاريخ", "وقت", "يوم"]
 TOTAL_WORDS = {"total", "grand total", "sum", "المجموع", "مجموع", "الاجمالي", "الإجمالي", "المجموع الكلي"}
@@ -1265,6 +1273,7 @@ def guess_topup_cols(df, agents_df, usual):
         if best is None or score > best:
             amount, best, sure = i, score, word > 0
     named = [i for i in range(df.shape[1]) if is_received_head(df.columns[i]) and i != office]
+    named.sort(key=lambda i: name_key(df.columns[i]) != "التبب المستلم")   # the exact header first
     if named and to_amount(df.iloc[:, named[0]].dropna()).notna().any():
         amount_choice = named[0]   # the header decides, even if the column moves
     if df.shape[1] > amount_choice and amount_choice != office:
@@ -1282,6 +1291,8 @@ def topup_columns(df, label, agents_df, usual):
     problem = amount is None or not sure or office is None
     opts = [None] + list(range(df.shape[1]))
     sig = label + str(abs(hash("|".join(str(c) for c in df.columns))) % 10**8)
+
+    sig += "_v3_" + "_".join(str(x) for x in (office, amount, date))
 
     def show(i):
         return "ماكو" if i is None else letter_of(i) + " - " + str(df.columns[i])
@@ -1521,6 +1532,11 @@ def compare_page(ctx):
     st.caption("المطابقة برقم المكتب فقط. " + " | ".join(
         nm + ": الرقم من عمود " + letter_of(c[0]) + " والمبلغ من عمود " + letter_of(c[1])
         for nm, c in ctx["cols"].items() if c[0] is not None and c[1] is not None))
+    if ctx["sample"] is not None:
+        head, vals = ctx["sample"]
+        st.caption("عمود المبلغ بملف المكاتب اسمه: " + head + " | أول أرقامه: " + " ، ".join(vals))
+        if not is_received_head(head):
+            st.error("عمود المبلغ بملف المكاتب مو (التبب المستلم). تأكد من الشيت ومن العمود بالتبويب الأول")
     scope = st.radio("المقارنة على", ["الملفين كاملين", "الفترة المختارة بس"], horizontal=True, key="cmp_scope")
     if scope == "الفترة المختارة بس":
         rec, off = ctx["rec"], ctx["off"]
@@ -1686,7 +1702,7 @@ def commission_page(ctx):
 
 def main_page():
     # returns what the tab "عمولات" needs
-    ctx = {"rec": None, "off": None, "cols": {}, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
+    ctx = {"rec": None, "off": None, "cols": {}, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
     st.title(T["title"])
 
     c1, c2 = st.columns(2)
@@ -1739,12 +1755,12 @@ def main_page():
             with c5:
                 sh = load_report(rec_file, TBB_REC)
                 if sh is not None:
-                    tbb_rec = fix_header(pick_sheet(sh, TBB_REC))
+                    tbb_rec = fix_header(pick_sheet(sh, TBB_REC, lambda x: name_key(x) == "رقم المكتب"))
         if off_file is not None:
             with c6:
                 sh = load_report(off_file, TBB_OFF)
                 if sh is not None:
-                    tbb_off = fix_header(pick_sheet(sh, TBB_OFF))
+                    tbb_off = fix_header(pick_sheet(sh, TBB_OFF, is_received_head))
 
         if agents is not None:
             with st.expander(T["preview"]):
@@ -1781,6 +1797,9 @@ def main_page():
             if tbb_off is not None:
                 cols = topup_columns(tbb_off, TBB_OFF, agents_df, OFF_COLS)
                 ctx["cols"][TBB_OFF] = cols
+                if cols[1] is not None:
+                    one = tbb_off.iloc[:, cols[1]]
+                    ctx["sample"] = (str(tbb_off.columns[cols[1]]), one.dropna().astype(str).head(5).tolist())
                 off_dated = cols[2] is not None
             rec_cols = ctx["cols"].get(TBB_REC)
             off_cols = ctx["cols"].get(TBB_OFF)
