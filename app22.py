@@ -1,0 +1,1506 @@
+import re
+import textwrap
+import json
+import os
+from datetime import datetime, timedelta, timezone
+import traceback
+import pandas as pd
+import streamlit as st
+from io import BytesIO, StringIO
+
+st.set_page_config(page_title="Distribution", layout="wide")
+
+T = {
+    "bundle_lbl": "الباقة",
+    "title": "\u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u062a\u0648\u0632\u064a\u0639 \u062d\u0633\u0628 \u0627\u0644\u0645\u0643\u062a\u0628",
+    "up_agents": "\u0627\u0631\u0641\u0639 \u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0648\u0643\u0644\u0627\u0621",
+    "up_dist": "\u0627\u0631\u0641\u0639 \u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u062a\u0648\u0632\u064a\u0639",
+    "sheet": "\u0634\u064a\u062a",
+    "agents": "\u0627\u0644\u0648\u0643\u0644\u0627\u0621",
+    "dist": "\u0627\u0644\u062a\u0648\u0632\u064a\u0639",
+    "office_name": "\u0627\u0633\u0645 \u0627\u0644\u0645\u0643\u062a\u0628",
+    "office_no": "\u0631\u0642\u0645 \u0627\u0644\u0645\u0643\u062a\u0628",
+    "item": "\u0627\u0644\u0635\u0646\u0641",
+    "total": "\u0627\u0644\u0645\u062c\u0645\u0648\u0639",
+    "unmatched": "\u063a\u064a\u0631 \u0645\u0637\u0627\u0628\u0642",
+    "download": "\u062a\u062d\u0645\u064a\u0644 \u0627\u0644\u0646\u062a\u064a\u062c\u0629 (\u0625\u0643\u0633\u0644)",
+    "up_bnd": "\u0627\u0631\u0641\u0639 \u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0628\u0627\u0642\u0627\u062a",
+    "bnd": "\u0627\u0644\u0628\u0627\u0642\u0627\u062a",
+    "bnd_info": "\u0627\u0644\u0628\u0627\u0642\u0627\u062a: \u0639\u062f\u062f \u0627\u0644\u0635\u0641\u0648\u0641",
+    "bnd_unknown": "\u0628\u0627\u0642\u0627\u062a \u063a\u064a\u0631 \u0645\u0639\u0631\u0648\u0641\u0629",
+    "bnd_col": "\u0639\u0645\u0648\u062f \u0627\u0633\u0645 \u0627\u0644\u0628\u0627\u0642\u0629",
+    "bnd_noname": "\u0645\u0627 \u0644\u0642\u064a\u062a \u0639\u0645\u0648\u062f \u0627\u0633\u0645 \u0627\u0644\u0628\u0627\u0642\u0629 \u0628\u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0628\u0627\u0642\u0627\u062a",
+    "bnd_unames": "\u0628\u0627\u0642\u0627\u062a \u063a\u064a\u0631 \u0645\u0639\u0631\u0648\u0641\u0629 \u0627\u0646\u0636\u0627\u0641\u062a \u0628\u0623\u0633\u0645\u0627\u0626\u0647\u0627",
+    "bnd_empty": "\u0645\u0627 \u0644\u0642\u064a\u062a \u0628\u0627\u0642\u0627\u062a \u0645\u0637\u0627\u0628\u0642\u0629 \u0644\u062e\u0637\u0648\u0637 \u0645\u0648\u0632\u0639\u0629",
+    "bnd_nomatch": "\u063a\u064a\u0631 \u0645\u0637\u0627\u0628\u0642\u0629 \u0644\u0644\u0648\u0643\u0644\u0627\u0621",
+    "brand": "\u0628\u0631\u064a\u0642 \u0627\u0644\u0627\u0646\u0648\u0627\u0631",
+    "rep": "\u0627\u0633\u0645 \u0627\u0644\u0645\u0646\u062f\u0648\u0628",
+    "loading": "\u062c\u0627\u0631\u064a \u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0645\u0644\u0641 (\u0645\u0631\u0629 \u0648\u062d\u062f\u0629 \u0628\u0633)",
+    "key_detect": "\u062a\u0645 \u0627\u0643\u062a\u0634\u0627\u0641 \u0623\u0639\u0645\u062f\u0629 \u0631\u0642\u0645 \u0627\u0644\u0645\u0643\u062a\u0628 \u062a\u0644\u0642\u0627\u0626\u064a\u0627\u064b \u0644\u0623\u0646 B \u0648 F \u0645\u0627 \u062a\u0637\u0627\u0628\u0642\u0648\u0627",
+    "key_none": "\u0645\u0627 \u0641\u064a \u0623\u064a \u0631\u0642\u0645 \u0645\u0643\u062a\u0628 \u0645\u0634\u062a\u0631\u0643 \u0628\u064a\u0646 \u0627\u0644\u0648\u0643\u0644\u0627\u0621 \u0648\u0627\u0644\u062a\u0648\u0632\u064a\u0639",
+    "up_live": "\u0627\u0631\u0641\u0639 \u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0627\u064a\u0641 \u0633\u062a\u0648\u0643",
+    "live": "\u0627\u0644\u0627\u064a\u0641 \u0633\u062a\u0648\u0643",
+    "bnd_typed": "\u0635\u0641\u0648\u0641 \u0646\u0648\u0639 \u062e\u0637\u0647\u0627 \u0645\u0639\u0631\u0648\u0641 (\u0645\u0646 \u0639\u0645\u0648\u062f H)",
+    "bnd_drop": "\u0628\u0627\u0642\u0627\u062a \u0627\u0646\u0641\u0635\u0644\u062a \u0644\u062d\u0642\u0644 \u0645\u0646\u0641\u0635\u0644 (\u062e\u0637 \u0631\u064a\u062f \u0645\u0633\u0648\u064a \u064a\u0648\u0632 / \u062e\u0637 \u064a\u0648\u0632 \u0645\u0633\u0648\u064a \u0631\u064a\u062f)",
+    "mm_red_use": "\u062e\u0637 \u0631\u064a\u062f \u0645\u0633\u0648\u064a \u064a\u0648\u0632",
+    "mm_use_red": "\u062e\u0637 \u064a\u0648\u0632 \u0645\u0633\u0648\u064a \u0631\u064a\u062f",
+    "read_fail": "\u062a\u0639\u0630\u0631 \u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0645\u0644\u0641",
+    "preview": "\u0645\u0639\u0627\u064a\u0646\u0629 \u0623\u0648\u0644 5 \u0635\u0641\u0648\u0641",
+    "err": "\u062d\u062f\u062b \u062e\u0637\u0623",
+    "q_required": "\u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0648\u0643\u0644\u0627\u0621 \u0625\u062c\u0628\u0627\u0631\u064a\u060c \u0627\u0631\u0641\u0639\u0647 \u062d\u062a\u0649 \u064a\u0634\u062a\u063a\u0644 \u0627\u0644\u062d\u0633\u0627\u0628 (\u0628\u0627\u0642\u064a \u0627\u0644\u062a\u0642\u0627\u0631\u064a\u0631 \u0627\u062e\u062a\u064a\u0627\u0631\u064a\u0629)",
+}
+
+RED = "\u0631\u064a\u062f"
+USE = "\u064a\u0648\u0632"
+MONTHLY = "\u0646\u062a \u0634\u0647\u0631\u064a"
+DAILY = "\u0646\u062a \u064a\u0648\u0645\u064a"
+BIG_ROUTER = "\u0631\u0627\u0648\u062a\u0631 \u0643\u0628\u064a\u0631"
+SMALL_MIFI = "\u0631\u0627\u0648\u062a\u0631 \u0635\u063a\u064a\u0631"
+USE_1M = "\u062e\u0637 \u064a\u0648\u0632 \u0645\u0644\u064a\u0648\u0646\u064a"
+BLANK_LBL = "\u0628\u0644\u0627\u0646\u0643"
+
+item_map = {
+    "pre-paid sim card - type2": RED,
+    "pre-paid sim card": RED,
+    "youth line sim card": USE,
+    "white list usim preloaded with iqd 40000": MONTHLY,
+    "gprs sim card with package": DAILY,
+    "gprs sim card with tozed cpe cat6": BIG_ROUTER,
+    "gprs sim card with mifi huawei cat4": SMALL_MIFI,
+    "nms-1 million coin silver": USE_1M,
+}
+
+# ===== monthly distribution sheet settings =====
+M_ITEMS = [RED, USE, USE_1M, DAILY, MONTHLY, BIG_ROUTER, SMALL_MIFI]
+M_STATUSES = ["distributed", "activated", "active"]
+
+# ===== Bundles report (A = office number, H = sub-type) =====
+BND_OFFICE_COL = 0   # bundles: A = office number (matched with agents B)
+BND_SUB_COL = 7
+
+# line type is read from column H (SIM type): red line = usim-prp / usim-prp2, use line = usim-yout
+LINE_RED_KEYS = ("usim-prp",)
+LINE_USE_KEYS = ("usim-yout",)
+
+# one label for: tesla new data bundle daily / daily300mb / weekly3gb
+BUNDLE_300_TESLA = "\u0628\u0627\u0642\u0629 300 \u0648\u062a\u0633\u0644\u0627 \u06483\u0643\u064a\u0643\u0627"
+BUNDLE_IRAN = "\u0628\u0627\u0642\u0629 \u0627\u064a\u0631\u0627\u0646"
+BUNDLE_MISC = "\u0628\u0627\u0642\u0627\u062a \u0645\u062a\u0641\u0631\u0642\u0629"
+BUNDLE_PUBG = "\u0628\u0648\u0628\u062c\u064a"
+BUNDLE_RED20 = "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 20"
+BUNDLE_YOOZ20 = "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 20"
+
+BUNDLE_DIRECT = {
+    "red 15,000 monthly package": "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 15",
+    "red 15 4 weeks": "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 15",
+    "red 15 for 12 weeks": "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 15",
+    "red 15 for 3 months": "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 15",
+    "red 30 4 weeks": "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f \u0634\u0647\u0631\u064a 30",
+    "red 30 for 12 weeks": "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f \u0634\u0647\u0631\u064a 30",
+    "red 30,000 monthly package": "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f \u0634\u0647\u0631\u064a 30",
+    "yooz 30 mix": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 30",
+    "yooz 30 extra voice": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 30",
+    "red 25 for 12 weeks": "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 25",
+    "red 25,000 monthly package": "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 25",
+    "yooz 5 mix": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 \u0627\u0645 5",
+    "yooz 10 mix": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 10",
+    "yooz 15 extra data-3 months": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 15000",
+    "yooz 15 extra voice-3 months": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 15000",
+    "red 30 for 3 months": "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f \u0634\u0647\u0631\u064a 30",
+    "yooz 40 extra data": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 \u0623\u0633\u0628\u0648\u0639\u064a\u0629 40",
+    "yooz 10 extra voice": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 10",
+    "yooz 10 extra data": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 10",
+    "yooz 20 extra data": BUNDLE_YOOZ20,
+    "yooz 25 extra voice": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 25",
+    "yooz 25 extra data-3 months": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 25",
+    "yooz 25 extra voice-3 months": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 25",
+    "yooz 30 extra data-3 months": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 30",
+    "red 20 for 3 months": BUNDLE_RED20,
+    "red 20,000 monthly package": BUNDLE_RED20,
+    "red 25 for 3 months": "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 25",
+    "monthly5gb": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0645\u064a\u0629",
+    "weekly iran & uae package": BUNDLE_IRAN,
+    "tesla new data bundle weekly": BUNDLE_MISC,
+    "passport package 10gb": BUNDLE_MISC,
+    "daily iran & uae package": BUNDLE_MISC,
+    "pubg": BUNDLE_PUBG,
+    "tesla new data bundle daily": BUNDLE_300_TESLA,
+    "daily300mb": BUNDLE_300_TESLA,
+    "weekly3gb": BUNDLE_300_TESLA,
+    "daily300mb weekly3gb": BUNDLE_300_TESLA,
+    "unlimited daily 4g": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0645\u064a\u0629",
+    "monthly10gb": "\u0628\u0627\u0642\u0629 \u0625\u0646\u062a\u0631\u0646\u062a \u0634\u0647\u0631\u064a\u0629 \u0628\u0644\u0627 \u062d\u062f\u0648\u062f",
+    "yooz 15-extra voice for 12 weeks": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 15000",
+    "yooz 15 extra voice": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 15000",
+    "yooz 15 mix": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 15000",
+    "yooz 15-extra data for 12 weeks": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 15000",
+    "yooz 15 extra data": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 15000",
+    "yooz 30 extra data": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 30",
+    "yooz 25 extra data": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 25",
+    "yooz 25 mix": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 25",
+    "yooz 5 extra voice": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 \u0627\u0645 5",
+    "yooz 5 extra data": "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 \u0627\u0645 5",
+    "red 5,000 weekly package": "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 5",
+    "red 10,000 for 20 days": "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 10",
+    "red 25 4 weeks": "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 25",
+}
+
+BUNDLE_SPLIT = {
+    "unlimited weekly 4g": {
+        "base": "\u0628\u0627\u0642\u0629 \u0623\u0633\u0628\u0648\u0639\u064a\u0629 12000 \u0628\u0644\u0627 \u062d\u062f\u0648\u062f",
+        "sub": [
+            ("usim-gprs-pkg", "\u0628\u0627\u0642\u0629 \u0646\u062a \u0623\u0633\u0628\u0648\u0639\u064a\u0629 12000"),
+            ("usim-prp2", "\u0628\u0627\u0642\u0629 \u062e\u0637 \u0631\u064a\u062f 12000 \u0623\u0633\u0628\u0648\u0639\u064a\u0629"),
+            ("usim-yout", "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 \u0623\u0633\u0628\u0648\u0639\u064a\u0629 12000"),
+        ],
+    },
+    "unlimited 4g bundle": {
+        "base": "\u0628\u0627\u0642\u0629 \u0623\u0631\u0628\u0639\u064a\u0646",
+        "sub": [
+            ("usim-gprs-pkg", "\u0628\u0627\u0642\u0629 \u0646\u062a \u0623\u0633\u0628\u0648\u0639\u064a\u0629 40"),
+            ("usim-prp2", "\u0628\u0627\u0642\u0629 \u062e\u0637 \u0631\u064a\u062f 40 \u0623\u0633\u0628\u0648\u0639\u064a\u0629"),
+            ("usim-yout", "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 \u0623\u0633\u0628\u0648\u0639\u064a\u0629 40"),
+            ("usim-40kv", "\u0628\u0627\u0642\u0629 \u0646\u062a \u0634\u0647\u0631\u064a 40"),
+        ],
+    },
+    "unlimited premium package fup": {
+        "base": None,   # premium with unknown sub-type: dropped
+        "sub": [
+            ("usim-gprs-rtr2", "\u0628\u0627\u0642\u0629 \u0631\u0627\u0648\u062a\u0631 110"),
+            ("usim-40kv", "\u0628\u0627\u0642\u0629 \u062e\u0637 \u0646\u062a \u0623\u0628\u0648 40 \u0628\u062a\u0639\u0628\u0626\u0629 50"),
+            ("usim-prp2", "\u0628\u0627\u0642\u0629 \u0628\u0631\u064a\u0645\u064a\u0648\u0645 \u0631\u064a\u062f"),
+            ("usim-prp", "\u0628\u0627\u0642\u0629 \u0628\u0631\u064a\u0645\u064a\u0648\u0645 \u0631\u064a\u062f"),
+        ],
+    },
+}
+
+BUNDLE_ORDER = [
+    "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 5",
+    "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 10",
+    "\u0628\u0627\u0642\u0629 \u062e\u0637 \u0631\u064a\u062f 12000 \u0623\u0633\u0628\u0648\u0639\u064a\u0629",
+    "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 15",
+    BUNDLE_RED20,
+    "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 25",
+    "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f \u0634\u0647\u0631\u064a 30",
+    "\u0628\u0627\u0642\u0629 \u062e\u0637 \u0631\u064a\u062f 40 \u0623\u0633\u0628\u0648\u0639\u064a\u0629",
+    "\u0628\u0627\u0642\u0629 \u0628\u0631\u064a\u0645\u064a\u0648\u0645 \u0631\u064a\u062f",
+    "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 \u0627\u0645 5",
+    "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 10",
+    BUNDLE_YOOZ20,
+    "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 \u0623\u0633\u0628\u0648\u0639\u064a\u0629 12000",
+    "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 15000",
+    "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 25",
+    "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 30",
+    "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 \u0623\u0633\u0628\u0648\u0639\u064a\u0629 40",
+    "\u0628\u0627\u0642\u0629 \u0646\u062a \u0623\u0633\u0628\u0648\u0639\u064a\u0629 12000",
+    "\u0628\u0627\u0642\u0629 \u0646\u062a \u0623\u0633\u0628\u0648\u0639\u064a\u0629 40",
+    "\u0628\u0627\u0642\u0629 \u0646\u062a \u0634\u0647\u0631\u064a 40",
+    "\u0628\u0627\u0642\u0629 \u0625\u0646\u062a\u0631\u0646\u062a \u0634\u0647\u0631\u064a\u0629 \u0628\u0644\u0627 \u062d\u062f\u0648\u062f",
+    "\u0628\u0627\u0642\u0629 \u062e\u0637 \u0646\u062a \u0623\u0628\u0648 40 \u0628\u062a\u0639\u0628\u0626\u0629 50",
+    "\u0628\u0627\u0642\u0629 \u0631\u0627\u0648\u062a\u0631 110",
+    "\u0628\u0627\u0642\u0629 \u0623\u0633\u0628\u0648\u0639\u064a\u0629 12000 \u0628\u0644\u0627 \u062d\u062f\u0648\u062f",
+    "\u0628\u0627\u0642\u0629 \u0623\u0631\u0628\u0639\u064a\u0646",
+    "\u0628\u0627\u0642\u0629 \u064a\u0648\u0645\u064a\u0629",
+    BUNDLE_300_TESLA,
+    BUNDLE_IRAN,
+    BUNDLE_PUBG,
+    BUNDLE_MISC,
+]
+
+BUNDLE_FAMILY = {}
+for _lbl in [
+    "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f \u0634\u0647\u0631\u064a 30",
+    "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 5",
+    "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 10",
+    "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 15",
+    BUNDLE_RED20,
+    "\u0628\u0627\u0642\u0629 \u0631\u064a\u062f 25",
+    "\u0628\u0627\u0642\u0629 \u062e\u0637 \u0631\u064a\u062f 12000 \u0623\u0633\u0628\u0648\u0639\u064a\u0629",
+    "\u0628\u0627\u0642\u0629 \u062e\u0637 \u0631\u064a\u062f 40 \u0623\u0633\u0628\u0648\u0639\u064a\u0629",
+    "\u0628\u0627\u0642\u0629 \u0628\u0631\u064a\u0645\u064a\u0648\u0645 \u0631\u064a\u062f",
+]:
+    BUNDLE_FAMILY[_lbl] = "red"
+for _lbl in [
+    "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 \u0627\u0645 5",
+    "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 10",
+    BUNDLE_YOOZ20,
+    "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 15000",
+    "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 25",
+    "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 30",
+    "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 \u0623\u0633\u0628\u0648\u0639\u064a\u0629 12000",
+    "\u0628\u0627\u0642\u0629 \u064a\u0648\u0632 \u0623\u0633\u0628\u0648\u0639\u064a\u0629 40",
+]:
+    BUNDLE_FAMILY[_lbl] = "use"
+
+
+SKIP_BUNDLE = "__skip__"   # bundle rows that are intentionally dropped
+
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def last10(num):
+    if pd.isna(num):
+        return None
+    s = str(num).strip()
+    if re.fullmatch(r"\d+\.0+", s):
+        s = s.split(".")[0]
+    elif re.fullmatch(r"\d+(\.\d+)?[eE]\+?\d+", s):
+        try:
+            s = str(int(float(s)))
+        except Exception:
+            pass
+    s = re.sub(r"\D", "", s)
+    if s:
+        return s[-10:]
+    return None
+
+
+def letter_of(i):
+    if i < 26:
+        return chr(65 + i)
+    return str(i)
+
+
+def letters_in(vals):
+    # True for values that contain letters (plain re: some pandas versions reject this pattern)
+    return vals.map(lambda x: re.search(r"[A-Za-z\u0600-\u06FF]", str(x)) is not None)
+
+
+def text_columns(df, key_idx):
+    # columns (among the first 8) that mostly hold names (contain letters), without the key column
+    found = []
+    for i in range(min(df.shape[1], 8)):
+        if i == key_idx:
+            continue
+        vals = df.iloc[:, i].dropna().astype(str).head(50)
+        if len(vals) == 0:
+            continue
+        with_letters = letters_in(vals).sum()
+        if with_letters >= 0.6 * len(vals):
+            found.append(i)
+    return found
+
+
+def find_key_columns(agents, dist):
+    # fallback when B (agents) and F (distribution) share no numbers:
+    # find the two columns that share the most office numbers
+    a_sets = {}
+    for i in range(min(agents.shape[1], 10)):
+        a_sets[i] = set(agents.iloc[:, i].apply(last10).dropna())
+    d_sets = {}
+    for j in range(min(dist.shape[1], 12)):
+        d_sets[j] = set(dist.iloc[:, j].apply(last10).dropna())
+    best = (0, 1, 5)
+    for i, a_set in a_sets.items():
+        if len(a_set) == 0:
+            continue
+        for j, d_set in d_sets.items():
+            n = len(a_set & d_set)
+            if n > best[0]:
+                best = (n, i, j)
+    return best
+
+
+def detect_kind(raw):
+    head = raw[:2048]
+    if head[:4] == b"PK\x03\x04":
+        return "xlsx"
+    if head[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        return "xls"
+    low = head.lower()
+    if b"<html" in low or b"<table" in low or b"<!doctype" in low:
+        return "html"
+    return "csv"
+
+
+def decode_text(raw):
+    if raw[:3] == b"\xef\xbb\xbf":
+        return raw.decode("utf-8-sig", errors="ignore")
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", errors="ignore")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp1256", errors="ignore")
+
+
+def read_any(raw, kind):
+    if kind == "xlsx":
+        return pd.read_excel(BytesIO(raw), sheet_name=None, dtype=str, engine="openpyxl")
+    if kind == "xls":
+        return pd.read_excel(BytesIO(raw), sheet_name=None, dtype=str, engine="xlrd")
+    text = decode_text(raw)
+    if kind == "html":
+        tables = pd.read_html(StringIO(text))
+        return {"sheet1": tables[0].astype(str)}
+    head = text[:4096]
+    sep = ","
+    if head.count("\t") > head.count(","):
+        sep = "\t"
+    return {"sheet1": pd.read_csv(StringIO(text), sep=sep, dtype=str)}
+
+
+@st.cache_data(show_spinner=T["loading"], max_entries=16)
+def read_cached(raw, kind):
+    # each file is parsed once; reruns of the page reuse the saved result
+    return read_any(raw, kind)
+
+
+def load_report(file, label):
+    raw = file.getvalue()
+    kind = detect_kind(raw)
+    try:
+        return read_cached(raw, kind)
+    except Exception as e:
+        st.error(T["read_fail"] + " (" + label + ", " + kind + "): " + str(e))
+        return None
+
+
+def read_dates(col):
+    # pandas guesses one format from the first row; rows written differently (with / without time)
+    # would be lost, so year-first dates that failed are read again one by one
+    out = pd.to_datetime(col, errors="coerce")
+    left = out.isna() & col.astype(str).str.match(r"\s*\d{4}-\d{1,2}-\d{1,2}")
+    if left.any():
+        out = out.copy()
+        out[left] = pd.to_datetime(col[left], format="mixed", errors="coerce")
+    return out
+
+
+def norm_name(x):
+    if pd.isna(x):
+        return ""
+    return re.sub(r"\s+", " ", str(x)).strip().lower()
+
+
+def classify_bundle(name_n, sub_n):
+    if name_n in BUNDLE_SPLIT:
+        spec = BUNDLE_SPLIT[name_n]
+        for key, label in spec["sub"]:
+            if key in sub_n:
+                return label
+        if spec["base"] is None:
+            return SKIP_BUNDLE
+        return spec["base"]
+    hit = BUNDLE_DIRECT.get(name_n)
+    if hit is not None:
+        return hit
+    return classify_by_pattern(name_n)
+
+
+# Pattern fallback: any "yooz N ..." / "red N ..." variant (extra data / extra voice / mix,
+# with or without "-3 months", "for 12 weeks", ...) goes to the existing bundle of the same N.
+# If there is no existing bundle for that N, the name stays under its own name.
+YOOZ_N_LABEL = {
+    "5": "باقة يوز ام 5",
+    "10": "باقة يوز 10",
+    "15": "باقة يوز 15000",
+    "20": BUNDLE_YOOZ20,
+    "25": "باقة يوز 25",
+    "30": "باقة يوز 30",
+    "40": "باقة يوز أسبوعية 40",
+}
+RED_N_LABEL = {
+    "5": "باقة ريد 5",
+    "10": "باقة ريد 10",
+    "15": "باقة ريد 15",
+    "20": BUNDLE_RED20,
+    "25": "باقة ريد 25",
+    "30": "باقة ريد شهري 30",
+}
+YOOZ_PATTERN = re.compile(
+    r"^yooz (\d+)[ -]?(?:extra (?:voice|data)|mix)(?:[ -]*(?:for )?\d+ (?:months?|weeks?|days?))?$"
+)
+RED_PATTERN = re.compile(
+    r"^red (\d+)(?:,000)? (?:monthly package|weekly package|\d+ weeks?|for \d+ (?:months?|weeks?|days?))$"
+)
+
+
+def classify_by_pattern(name_n):
+    m = YOOZ_PATTERN.match(name_n)
+    if m:
+        return YOOZ_N_LABEL.get(m.group(1))
+    m = RED_PATTERN.match(name_n)
+    if m:
+        return RED_N_LABEL.get(m.group(1))
+    return None
+
+
+def line_family_of(sub_n):
+    # type of the line from column H: red / use / None (unknown)
+    for k in LINE_RED_KEYS:
+        if k in sub_n:
+            return "red"
+    for k in LINE_USE_KEYS:
+        if k in sub_n:
+            return "use"
+    return None
+
+
+def bundle_family_of(label, name_n):
+    # family of the bundle: red / use / None (net and others)
+    fam = BUNDLE_FAMILY.get(label)
+    if fam is not None:
+        return fam
+    if name_n.startswith("red"):
+        return "red"
+    if name_n.startswith("yooz"):
+        return "use"
+    return None
+
+
+def detect_bundle_col(b):
+    known = set(BUNDLE_DIRECT) | set(BUNDLE_SPLIT)
+    best = None
+    best_score = 0
+    for i in range(b.shape[1]):
+        score = int(b.iloc[:, i].map(norm_name).isin(known).sum())
+        if score > best_score:
+            best = i
+            best_score = score
+    return best, best_score
+
+
+def pick_sheet(sheets, label):
+    names = list(sheets.keys())
+    if len(names) == 1:
+        return sheets[names[0]]
+    chosen = st.selectbox(T["sheet"] + " " + label, names, key="sheet_" + label)
+    return sheets[chosen]
+
+
+# ===== matching by office NAME, for files without the office number =====
+def name_key(x):
+    # same office written a little differently: أ/ا , ة/ه , ى/ي , spaces, marks, the word "مكتب"
+    if pd.isna(x):
+        return ""
+    t = re.sub(r"[\u064B-\u0652\u0640]", "", str(x)).lower()
+    t = re.sub("[أإآ]", "ا", t).replace("ة", "ه").replace("ى", "ي")
+    t = t.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+    words = re.sub(r"[^\w]+|_", " ", t).split()
+    if len(words) > 1 and words[0] in ("مكتب", "المكتب", "office"):
+        words = words[1:]
+    return " ".join(words)
+
+
+# words that do not tell one office from another
+GENERIC_WORDS = {"مكتب", "محل", "مركز", "شركه", "موبايل", "للموبايل", "موبايلات", "اتصالات", "للاتصالات", "هاتف",
+                 "للهواتف", "هواتف", "office", "mobile", "phone", "center"}
+JOIN_WORDS = {"ابو", "ام", "عبد", "ابن", "بن"}   # "ابو علي" is one name, not "علي"
+
+
+def name_words(x):
+    # the words that matter in a name, without "ال": "مكتب الهدى" -> {هدي}
+    out, pre = [], ""
+    for w in name_key(x).split():
+        if w in JOIN_WORDS:
+            pre += w
+            continue
+        if w not in GENERIC_WORDS:
+            if len(w) > 4 and w.startswith("ال"):
+                w = w[2:]
+            if w not in GENERIC_WORDS:
+                out.append(pre + w)
+        pre = ""
+    if pre:
+        out.append(pre)
+    return frozenset(out)
+
+
+class NameMatcher:
+    # finds the office of a written name: 1) same name  2) same words without "ال" / "مكتب"
+    # 3) part of the name (هدى شوملي <-> الهدى). if more than one office fits, none is chosen
+    def __init__(self, agents_df):
+        self.exact, self.words, self.title = {}, [], {}
+        for k, nm in zip(agents_df["key"], agents_df[T["office_name"]]):
+            self.title[k] = "" if pd.isna(nm) else str(nm).strip()
+            nk = name_key(nm)
+            if nk:
+                self.exact.setdefault(nk, []).append(k)
+                self.words.append((name_words(nm), k))
+        self.cache = {}
+
+    def find(self, x):
+        # returns (office number or None, "same" / "part" / "many" / "none", offices that fit)
+        nk = name_key(x)
+        if nk not in self.cache:
+            self.cache[nk] = self._find(nk, x)
+        return self.cache[nk]
+
+    def _find(self, nk, x):
+        if not nk:
+            return None, "none", []
+        hit = self.exact.get(nk, [])
+        if not hit:
+            w = name_words(x)
+            if not w:
+                return None, "none", []
+            hit = [k for a, k in self.words if a == w]
+            if not hit:
+                part = [(len(a & w), k) for a, k in self.words if a and (a < w or w < a)]
+                top = max([n for n, _ in part] or [0])
+                hit = [k for n, k in part if n == top]
+                if len(hit) == 1:
+                    return hit[0], "part", hit
+        if len(hit) == 1:
+            return hit[0], "same", hit
+        return None, ("many" if hit else "none"), hit
+
+
+def find_name_col(df, matcher):
+    # the column that holds the most different office names. returns (position, how many)
+    best, n_best = None, 0
+    for i in range(df.shape[1]):
+        vals = pd.Series(df.iloc[:, i].dropna().unique())
+        vals = vals[letters_in(vals)].head(300) if len(vals) else vals
+        n = len({matcher.find(v)[0] for v in vals} - {None})
+        if n > n_best:
+            best, n_best = i, n
+    return best, n_best
+
+
+def fill_keys_by_name(df, keys, agents_df, label, name_col=None):
+    # rows with a real office number stay as they are; the others are matched by the office name.
+    # a name that is not matched stays under its own name, so nothing is lost
+    matcher = NameMatcher(agents_df)
+    known = set(agents_df["key"])
+    weak = keys.map(lambda k: k is None or pd.isna(k) or (k not in known and len(k) < 7)).astype(bool)
+    if not weak.any():
+        return keys
+    if name_col is None:
+        name_col, _ = find_name_col(df, matcher)
+    if name_col is None:
+        return keys
+    raw = df.iloc[:, name_col].map(lambda x: None if pd.isna(x) or not str(x).strip() else str(x).strip())
+    out = keys.astype(object).copy()
+    parts, many, lost = {}, {}, {}
+    n_ok = 0
+    for idx in raw.index[weak & raw.notna()]:
+        nm = raw[idx]
+        k, how, fits = matcher.find(nm)
+        if k is None:
+            out[idx] = nm
+            if how == "many":
+                many[nm] = fits
+            else:
+                lost[nm] = 1
+        else:
+            out[idx] = k
+            n_ok += 1
+            if how == "part":
+                parts[nm] = k
+    if n_ok:
+        st.info(label + ": انطابقت المكاتب بالاسم من عمود " + letter_of(name_col) + " (" + str(n_ok) + " صف)")
+    if parts:
+        with st.expander(label + ": أسماء انطابقت بالتقريب (" + str(len(parts)) + ")، راجعها", expanded=True):
+            st.dataframe(pd.DataFrame({
+                "المكتوب بالملف": list(parts),
+                "انحسب على مكتب": [matcher.title[k] for k in parts.values()],
+                T["office_no"]: list(parts.values()),
+            }), hide_index=True)
+    if many:
+        st.warning(label + ": أسماء تنطبق على أكثر من مكتب، اكتب الاسم الكامل أو الرقم: " + " | ".join(
+            nm + " (" + " ، ".join(matcher.title[k] for k in fits[:4]) + ")" for nm, fits in list(many.items())[:10]))
+    if lost:
+        st.warning(label + ": أسماء ما لقيتها بملف الوكلاء (" + str(len(lost)) + "): " + " ، ".join(list(lost)[:10]))
+    return out
+
+
+def compute(agents, dist, bnd=None, live=None, period=None):
+    # period = (first day, last day) of the wanted distribution (both included).
+    # returns (distribution table, bundles table); each one can be None
+    a_idx = 1   # agents: B = office number
+    d_idx = 5   # distribution: F = office number
+    have_agents = agents is not None
+    have_dist = dist is not None
+    if not have_agents:
+        agents = pd.DataFrame({i: pd.Series(dtype=str) for i in range(3)})
+    if not have_dist:
+        dist = pd.DataFrame({i: pd.Series(dtype=str) for i in range(9)})
+    a_keys = agents.iloc[:, a_idx].apply(last10)
+    d_keys = dist.iloc[:, d_idx].apply(last10)
+    if have_agents and have_dist and len(set(a_keys.dropna()) & set(d_keys.dropna())) == 0:
+        n_best, bi, bj = find_key_columns(agents, dist)
+        n_names = find_name_col(dist, NameMatcher(simple_agents(agents)))[1]
+        if n_best > n_names:
+            a_idx = bi
+            d_idx = bj
+            a_keys = agents.iloc[:, a_idx].apply(last10)
+            st.warning(
+                T["key_detect"] + ": " + T["agents"] + " = " + letter_of(a_idx)
+                + " | " + T["dist"] + " = " + letter_of(d_idx)
+            )
+        elif n_names == 0:
+            st.warning(
+                T["key_none"]
+                + " | " + T["agents"] + " (B): " + str(agents.iloc[:3, 1].tolist()) + " -> " + str(a_keys.head(3).tolist())
+                + " | " + T["dist"] + " (F): " + str(dist.iloc[:3, 5].tolist()) + " -> " + str(d_keys.head(3).tolist())
+            )
+
+    if a_idx == 1:
+        name_idx = 0
+        rep_idx = 2
+    else:
+        txt = text_columns(agents, a_idx)
+        if len(txt) > 0:
+            name_idx = txt[0]
+        else:
+            name_idx = 0 if a_idx != 0 else 1
+        if len(txt) > 1:
+            rep_idx = txt[1]
+        else:
+            rep_idx = None
+    if rep_idx is not None and agents.shape[1] > rep_idx:
+        rep_vals = agents.iloc[:, rep_idx]
+    else:
+        rep_vals = ""
+    agents_df = pd.DataFrame({
+        "key": a_keys,
+        T["office_name"]: agents.iloc[:, name_idx],
+        T["rep"]: rep_vals,
+    })
+    agents_df = agents_df.dropna(subset=["key"]).drop_duplicates("key")
+
+    d = pd.DataFrame({
+        "line": dist.iloc[:, 0].astype(str).str.strip(),
+        "item": dist.iloc[:, 2].astype(str).str.strip().str.lower(),
+        "status": dist.iloc[:, 4].astype(str).str.strip().str.lower(),
+        "key": dist.iloc[:, d_idx].apply(last10),
+        "date": read_dates(dist.iloc[:, 8]),
+    })
+
+    if have_dist:
+        d["key"] = fill_keys_by_name(dist, d["key"], agents_df, T["dist"])
+
+    bnd_msg = None
+    bnd_warn = None
+    bundle_df = None
+    if bnd is not None:
+        name_idx, hits = detect_bundle_col(bnd)
+        if name_idx is None:
+            st.error(T["bnd_noname"])
+        else:
+            if bnd.shape[1] > BND_SUB_COL:
+                sub_vals = bnd.iloc[:, BND_SUB_COL].map(norm_name)
+            else:
+                sub_vals = ""
+            b = pd.DataFrame({
+                "key": bnd.iloc[:, BND_OFFICE_COL].apply(last10),
+                "name": bnd.iloc[:, name_idx].map(norm_name),
+                "sub": sub_vals,
+            })
+            b_total = len(b)
+            b["label"] = [classify_bundle(n, s2) for n, s2 in zip(b["name"], b["sub"])]
+            # names that are not in the lists keep their own (original) name as a column
+            raw_names = bnd.iloc[:, name_idx].map(
+                lambda x: "" if pd.isna(x) else re.sub(r"\s+", " ", str(x)).strip()
+            )
+            first_seen = {}
+            for nm_n, nm_raw in zip(b["name"], raw_names):
+                if nm_n and nm_n not in first_seen:
+                    first_seen[nm_n] = nm_raw
+            is_unknown = b["label"].isna() & (b["name"] != "")
+            b.loc[is_unknown, "label"] = b.loc[is_unknown, "name"].map(first_seen)
+            unknown = b.loc[is_unknown, "label"].value_counts().head(8)
+            b_unknown = int(is_unknown.sum())
+            b = b.dropna(subset=["label", "key"])
+            b = b[b["label"] != SKIP_BUNDLE]
+
+            # red line with any non-red bundle -> separate field "red line did use";
+            # use line with any non-use bundle -> separate field "use line did red".
+            # these rows are taken out of the normal bundle columns and counted per office
+            b["lfam"] = b["sub"].map(line_family_of)
+            b["bfam"] = [bundle_family_of(lb, nm) for lb, nm in zip(b["label"], b["name"])]
+            bad_ru = (b["lfam"] == "red") & (b["bfam"] != "red")
+            bad_ur = (b["lfam"] == "use") & (b["bfam"] != "use")
+            b_typed = int(b["lfam"].notna().sum())
+            b_drop_ru = int(bad_ru.sum())
+            b_drop_ur = int(bad_ur.sum())
+            mm_ru_cnt = b.loc[bad_ru].groupby("key").size()
+            mm_ur_cnt = b.loc[bad_ur].groupby("key").size()
+            b = b[~(bad_ru | bad_ur)].copy()
+
+            agent_keys = set(agents_df["key"])
+            if have_agents:
+                b_nomatch = int((~b["key"].isin(agent_keys)).sum())
+            else:
+                b_nomatch = 0
+
+            if len(b) > 0:
+                tbl = b.groupby(["key", "label"]).size().unstack(fill_value=0)
+            else:
+                tbl = pd.DataFrame()
+            # offices that only have separated rows must still appear in the sheet
+            all_keys = tbl.index.union(mm_ru_cnt.index).union(mm_ur_cnt.index)
+            tbl = tbl.reindex(all_keys, fill_value=0)
+            tbl[T["mm_red_use"]] = mm_ru_cnt.reindex(all_keys).fillna(0).astype(int)
+            tbl[T["mm_use_red"]] = mm_ur_cnt.reindex(all_keys).fillna(0).astype(int)
+            mm_cols = [T["mm_red_use"], T["mm_use_red"]]
+            tbl.index.name = T["office_no"]
+            tbl.columns.name = None
+            tbl = tbl.reset_index()
+            name_map5 = dict(zip(agents_df["key"], agents_df[T["office_name"]]))
+            tbl.insert(0, T["office_name"], tbl[T["office_no"]].map(name_map5).fillna(T["unmatched"]))
+            rep_map5 = dict(zip(agents_df["key"], agents_df[T["rep"]]))
+            tbl.insert(2, T["rep"], tbl[T["office_no"]].map(rep_map5).fillna(""))
+            ordered_b = [c for c in BUNDLE_ORDER if c in tbl.columns]
+            # unknown names go after the known ones (most used first), under their own names
+            extra_b = [c for c in tbl.columns
+                       if c not in ordered_b and c not in mm_cols
+                       and c not in (T["office_name"], T["office_no"], T["rep"])]
+            extra_b.sort(key=lambda c: -int(tbl[c].sum()))
+            ordered_b = ordered_b + extra_b
+            # the two separated fields go last
+            tbl = tbl[[T["office_name"], T["office_no"], T["rep"]] + ordered_b + mm_cols]
+            tot_b = tbl[ordered_b + mm_cols].sum(axis=1)
+            tbl = tbl.assign(_t=tot_b).sort_values("_t", ascending=False).drop(columns="_t")
+            bundle_df = tbl.reset_index(drop=True)
+
+            if hits == 0:
+                bnd_warn = T["bnd_noname"]
+            if len(unknown) > 0:
+                names_txt = " ; ".join(str(k) + " (" + str(v) + ")" for k, v in unknown.items())
+                bnd_warn = T["bnd_unames"] + ": " + names_txt
+            col_letter = chr(65 + name_idx) if name_idx < 26 else str(name_idx)
+            bnd_msg = (
+                T["bnd_info"] + ": " + str(b_total)
+                + " | " + T["bnd_unknown"] + ": " + str(b_unknown)
+                + " | " + T["bnd_nomatch"] + ": " + str(b_nomatch)
+                + " | " + T["bnd_col"] + ": " + col_letter
+                + " | " + T["bnd_typed"] + ": " + str(b_typed)
+                + " | " + T["bnd_drop"] + ": " + str(b_drop_ru) + " / " + str(b_drop_ur)
+            )
+
+    # ===== distribution of the chosen period only =====
+    # same line (column A) repeated anywhere in the file -> it counts once, on its latest date only,
+    # then keep statuses distributed + activated + active, ALL item types (unknown ones keep their own name)
+    dist_df = None
+    if have_dist:
+        bad_dates = int(d["date"].isna().sum())
+        p0 = pd.Timestamp(period[0]).normalize()
+        p1 = pd.Timestamp(period[1]).normalize() + pd.Timedelta(days=1)
+        in_p = (d["date"] >= p0) & (d["date"] < p1)
+        rows_period = int(in_p.sum())
+        m = d.dropna(subset=["date"]).copy()
+        m["lkey"] = m["line"].map(lambda s_: last10(s_) or s_)
+        m = m.sort_values("date", kind="stable").drop_duplicates(subset="lkey", keep="last")
+        m = m[(m["date"] >= p0) & (m["date"] < p1)].copy()
+        rows_dup = rows_period - len(m)
+        m = m[m["status"].isin(M_STATUSES)].copy()
+        live_removed = 0
+        if live is not None:
+            live_set = set(live.iloc[:, 0].apply(last10).dropna())
+            in_live = m["lkey"].isin(live_set)
+            live_removed = int(in_live.sum())
+            m = m[~in_live].copy()
+        no_key = int(m["key"].isna().sum())
+        raw_item = m["item"].replace({"": BLANK_LBL, "nan": BLANK_LBL, "none": BLANK_LBL})
+        m[T["item"]] = m["item"].map(item_map).fillna(raw_item)
+        m = m.dropna(subset=["key"])
+        if m.empty:
+            st.error("ما لقيت توزيع بهذي الفترة، تأكد من الشهر أو التواريخ")
+        else:
+            mt = pd.crosstab(m["key"], m[T["item"]])
+            for col in M_ITEMS:
+                if col not in mt.columns:
+                    mt[col] = 0
+            mt = mt[M_ITEMS + [c for c in mt.columns if c not in M_ITEMS]]
+            mt.columns.name = None
+            mt[T["total"]] = mt.sum(axis=1)
+            mt = mt.sort_values(T["total"], ascending=False)
+            mt.index.name = T["office_no"]
+            mt = mt.reset_index()
+            m_names = dict(zip(agents_df["key"], agents_df[T["office_name"]]))
+            m_reps = dict(zip(agents_df["key"], agents_df[T["rep"]]))
+            mt.insert(0, T["office_name"], mt[T["office_no"]].map(m_names).fillna(T["unmatched"]))
+            mt.insert(2, T["rep"], mt[T["office_no"]].map(m_reps).fillna("").astype(str))
+            dist_df = mt
+            st.success("عدد المكاتب: " + str(len(mt)) + " | مجموع الخطوط الموزعة: " + str(int(mt[T["total"]].sum())))
+        info = "صفوف الفترة: " + str(rows_period) + " | مكررة انشالت: " + str(rows_dup)
+        if live is not None:
+            info += " | انشالت لأنها بالايف ستوك: " + str(live_removed)
+        if no_key:
+            info += " | بدون رقم مكتب: " + str(no_key)
+        if bad_dates:
+            info += " | تواريخ غير مقروءة بالملف: " + str(bad_dates)
+        st.info(info)
+    if bnd_msg is not None:
+        st.info(bnd_msg)
+    if bnd_warn is not None:
+        st.warning(bnd_warn)
+    return dist_df, bundle_df
+
+
+# ===== formatting settings (change here) =====
+FONT_SIZE = 14
+HEADER_LINE_CHARS = 19   # approx. characters per line in a header cell
+HEADER_LINE_PT = 19      # height of one text line (points)
+COL_WIDTH = 24
+GRAY_BODY = "D9D9D9"
+GRAY_HEADER = "A6A6A6"
+YELLOW = "FFFF00"
+
+
+def month_label(year, month):
+    return str(month) + "-" + str(year)
+
+
+def months_in(dates):
+    # months found in a date column, newest first: [(year, month), ...]
+    dt = dates.dropna()
+    return sorted(set(zip(dt.dt.year.astype(int), dt.dt.month.astype(int))), reverse=True)
+
+
+def pick_period(dates, first_dates):
+    # which period to show: one month or from-to dates (used for the distribution and the top-up files).
+    # dates = dates of all the files, first_dates = the file that decides the default month (its newest month)
+    # returns ((first day, last day), label) or (None, None)
+    months = months_in(dates)
+    main_months = months_in(first_dates) or months
+    if not months:
+        st.error("ما لقيت تواريخ مقروءة بالملفات")
+        return None, None
+    mode = st.radio("الفترة المطلوبة", ["شهر كامل", "من تاريخ إلى تاريخ"], horizontal=True, key="period_mode")
+    if mode == "شهر كامل":
+        y, mo = st.selectbox("الشهر", months, index=months.index(main_months[0]), format_func=lambda t: month_label(*t), key="period_month")
+        first = pd.Timestamp(year=y, month=mo, day=1)
+        return (first, first + pd.offsets.MonthEnd(0)), "شهر " + month_label(y, mo)
+    y, mo = main_months[0]
+    first = pd.Timestamp(year=y, month=mo, day=1)
+    pc1, pc2 = st.columns(2)
+    p_from = pc1.date_input("من", value=first.date(), key="period_from")
+    p_to = pc2.date_input("إلى", value=(first + pd.offsets.MonthEnd(0)).date(), key="period_to")
+    if p_to < p_from:
+        st.error("تاريخ النهاية قبل تاريخ البداية")
+        return None, None
+    name = p_from.strftime("%d-%m-%y") + " إلى " + p_to.strftime("%d-%m-%y")
+    return (p_from, p_to), name
+
+
+def format_excel(df, extras=None, first_name="Sheet1", commas=False):
+    # writes df (and optional extra sheet) to xlsx bytes: gray cells, yellow first column,
+    # borders, centered text, equal column widths, font size 14
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+
+    thin = Side(style="thin", color="000000")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    gray_body = PatternFill("solid", start_color=GRAY_BODY, end_color=GRAY_BODY)
+    gray_head = PatternFill("solid", start_color=GRAY_HEADER, end_color=GRAY_HEADER)
+    yellow = PatternFill("solid", start_color=YELLOW, end_color=YELLOW)
+
+    def style_sheet(ws):
+        for row in ws.iter_rows(min_row=1, max_row=ws.max_row, min_col=1, max_col=ws.max_column):
+            for cell in row:
+                is_header = cell.row == 1
+                cell.font = Font(size=FONT_SIZE, bold=is_header)
+                if commas and not is_header and isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
+                    cell.number_format = "#,##0"   # thousands separator
+                cell.alignment = center
+                cell.border = border
+                if cell.column == 1:
+                    cell.fill = yellow
+                elif is_header:
+                    cell.fill = gray_head
+                else:
+                    cell.fill = gray_body
+        for i in range(1, ws.max_column + 1):
+            ws.column_dimensions[get_column_letter(i)].width = COL_WIDTH
+        max_lines = 1
+        for cell in ws[1]:
+            if cell.value is not None:
+                n = len(textwrap.wrap(str(cell.value), HEADER_LINE_CHARS)) or 1
+                max_lines = max(max_lines, n)
+        ws.row_dimensions[1].height = max_lines * HEADER_LINE_PT + 6
+        ws.freeze_panes = "B2"
+        if ws.max_row > 1 and ws.max_column > 0:
+            ws.auto_filter.ref = ws.dimensions   # sort / filter buttons on the header row in Excel
+
+    buf = BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name=first_name)
+        style_sheet(writer.sheets[first_name])
+        if extras is not None:
+            for sheet_name, sheet_df in extras:
+                sheet_df.to_excel(writer, index=False, sheet_name=sheet_name)
+                style_sheet(writer.sheets[sheet_name])
+    return buf.getvalue()
+
+
+def style_screen(df):
+    # on-screen version of the same look (colors + centered text)
+    first = df.columns[0]
+    sty = df.style.set_properties(**{
+        "background-color": "#D9D9D9",
+        "color": "black",
+        "text-align": "center",
+        "font-size": "14px",
+        "border": "1px solid black",
+    })
+    sty = sty.set_properties(subset=[first], **{"background-color": "#FFFF00"})
+    return sty
+
+
+def report_file_name(now=None):
+    # file name = brand + yesterday's date (day-month), Iraq time (UTC+3)
+    # example: today is the 11th of October -> "brand 10-10.xlsx"
+    if now is None:
+        now = datetime.now(timezone(timedelta(hours=3)))
+    day = now - timedelta(days=1)
+    return T["brand"] + " " + str(day.day) + "-" + str(day.month) + ".xlsx"
+
+
+_TBL_SEEN = {}   # per script run: how many times each table layout was shown (to build stable widget keys)
+
+
+def _table_controls(df, key):
+    # sort + filter controls above a table. returns the filtered / sorted copy
+    cols = [str(c) for c in df.columns]
+    out = df.copy()
+    out.columns = cols
+    with st.expander("فرز وتصفية", expanded=False):
+        c1, c2, c3 = st.columns([2, 2, 1])
+        q = c1.text_input("بحث (بكل الأعمدة)", key=key + "_q")
+        sort_col = c2.selectbox("فرز حسب", ["بدون"] + cols, key=key + "_s")
+        desc = c3.radio("الترتيب", ["تنازلي", "تصاعدي"], horizontal=True, key=key + "_o") == "تنازلي"
+        f1, f2 = st.columns([2, 3])
+        fcol = f1.selectbox("تصفية حسب عمود", ["بدون"] + cols, key=key + "_fc")
+        if fcol != "بدون":
+            ser = out[fcol]
+            num = pd.to_numeric(ser, errors="coerce")
+            if pd.api.types.is_numeric_dtype(ser) and num.notna().any():
+                lo, hi = float(num.min()), float(num.max())
+                g1, g2 = f2.columns(2)
+                v_lo = g1.number_input("من", value=lo, key=key + "_lo")
+                v_hi = g2.number_input("إلى", value=hi, key=key + "_hi")
+                out = out[(num >= v_lo) & (num <= v_hi)]
+            else:
+                vals = sorted(set(ser.astype(str)))
+                if len(vals) <= 500:
+                    pick = f2.multiselect("القيم", vals, key=key + "_v")
+                    if pick:
+                        out = out[ser.astype(str).isin(pick)]
+                else:
+                    f2.caption("قيم كثيرة، استخدم خانة البحث")
+    if q.strip():
+        qq = q.strip().lower()
+        mask = pd.Series(False, index=out.index)
+        for c in cols:
+            mask = mask | out[c].astype(str).str.lower().str.contains(qq, regex=False, na=False)
+        out = out[mask]
+    if sort_col != "بدون":
+        num = pd.to_numeric(out[sort_col], errors="coerce")
+        if pd.api.types.is_numeric_dtype(out[sort_col]) or (num.notna().sum() >= out[sort_col].notna().sum() * 0.9 and num.notna().any()):
+            out = out.assign(_k=num).sort_values("_k", ascending=not desc, kind="stable", na_position="last").drop(columns="_k")
+        else:
+            out = out.sort_values(sort_col, ascending=not desc, kind="stable", na_position="last")
+    st.caption("عدد الصفوف: " + str(len(out)) + " من " + str(len(df)))
+    return out
+
+
+def _table_with_controls(df, key, commas=False):
+    _render_table(_table_controls(df, key), commas)
+
+
+if hasattr(st, "fragment"):
+    # a fragment reruns only itself when a sort/filter widget changes, so the report on the page stays
+    _table_with_controls = st.fragment(_table_with_controls)
+
+
+def show_table(df, commas=False):
+    # table with sort + filter controls (small tables: only the table)
+    if len(df) > 3000 or len(df) < 2 or len(df.columns) < 2:
+        _render_table(df, commas)
+        return
+    sig = "|".join(str(c) for c in df.columns)
+    h = str(abs(hash(sig)) % 10**8)
+    n = _TBL_SEEN.get(h, 0)
+    _TBL_SEEN[h] = n + 1
+    _table_with_controls(df, "tbl_" + h + "_" + str(n), commas)
+
+
+def _render_table(df, commas=False):
+    # shows the table on screen with the same look as the Excel file:
+    # gray cells, yellow first column, borders, centered, equal widths, font 14
+    if len(df) > 3000:
+        st.dataframe(df, use_container_width=True)
+        return
+    try:
+        def fmt(v):
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v:
+                if commas:
+                    return "{:,}".format(int(v)) if v == int(v) else "{:,}".format(round(float(v), 2))
+                if isinstance(v, float) and v == int(v):
+                    return str(int(v))
+            elif isinstance(v, float) and v == v and v == int(v):
+                return str(int(v))
+            return v
+
+        sty = style_screen(df)
+        sty = sty.hide(axis="index")
+        sty = sty.format(fmt)
+        total_w = 160 * len(df.columns)
+        sty = sty.set_table_styles([
+            {"selector": "table", "props": [
+                ("border-collapse", "collapse"),
+                ("table-layout", "fixed"),
+                ("width", str(total_w) + "px"),
+            ]},
+            {"selector": "th", "props": [
+                ("background-color", "#A6A6A6"),
+                ("color", "black"),
+                ("border", "1px solid black"),
+                ("text-align", "center"),
+                ("font-size", "14px"),
+                ("padding", "6px"),
+                ("word-wrap", "break-word"),
+            ]},
+            {"selector": "th.col_heading.col0", "props": [("background-color", "#FFFF00")]},
+            {"selector": "td", "props": [("padding", "6px"), ("word-wrap", "break-word")]},
+        ])
+        html = sty.to_html()
+        st.markdown('<div style="overflow-x:auto">' + html + "</div>", unsafe_allow_html=True)
+    except Exception:
+        st.dataframe(df, use_container_width=True)
+
+
+# ===== top-up (credit) files =====
+TBB_REC = "التبب المستلم"   # credit received from the company
+TBB_OFF = "تبب المكاتب"     # credit transferred to the offices
+TBB_SUM = "ملخص الرصيد"
+
+AMOUNT_WORDS = [("amount", 10), ("مبلغ", 10), ("value", 8), ("قيمة", 8), ("القيمه", 8), ("topup", 6), ("top up", 6),
+                ("top-up", 6), ("recharge", 6), ("credit", 6), ("تبب", 6), ("رصيد", 5), ("total", 4), ("مجموع", 4)]
+NOT_AMOUNT_WORDS = ["balance", "before", "after", "قبل", "بعد", "msisdn", "phone", "mobile", "number", "code",
+                    "serial", "رقم", "هاتف", "تسلسل", "كود", "count", "عدد", "discount", "tax", "fee", "عمولة"]
+DATE_WORDS = ["date", "time", "تاريخ", "وقت", "يوم"]
+TOTAL_WORDS = {"total", "grand total", "sum", "المجموع", "مجموع", "الاجمالي", "الإجمالي", "المجموع الكلي"}
+BAD_STATUS = r"^(?:fail|reject|cancel|revers|declin|فشل|فاشل|مرفوض|ملغ)"
+
+
+def to_amount(col):
+    txt = col.astype(str).str.replace(r"(?i)iqd|د\.ع|دينار|[,\s]", "", regex=True)
+    return pd.to_numeric(txt, errors="coerce")
+
+
+def topup_dates(col):
+    # year-first dates are read as they are; for 05/12/2026 the day is first
+    # (unless reading the month first understands more rows)
+    txt = col.astype(str).str.strip()
+    iso = txt.str.match(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}")
+    other = ~iso & txt.str.match(r"\d{1,2}[-/. ][\dA-Za-z]{1,9}[-/. ]\d{2,4}")
+    out = pd.Series(pd.NaT, index=col.index, dtype="datetime64[ns]")
+    if iso.any():
+        out[iso] = pd.to_datetime(txt[iso], format="mixed", errors="coerce")
+    if other.any():
+        parts = txt[other].str.extract(r"^(\d{1,2})[-/. ](\d{1,2})[-/. ]")
+        month_first = (pd.to_numeric(parts[1]) > 12).sum() > (pd.to_numeric(parts[0]) > 12).sum()
+        out[other] = pd.to_datetime(txt[other], format="mixed", dayfirst=not month_first, errors="coerce")
+    return out
+
+
+def guess_topup_cols(df, agents_df):
+    # finds the office / amount / date columns. returns (office, amount, date, sure) ; None = not found
+    heads = [norm_name(c) for c in df.columns]
+    agent_keys = set(agents_df["key"])
+    office, best = None, 0
+    for i in range(df.shape[1]):
+        n = len(set(df.iloc[:, i].apply(last10).dropna()) & agent_keys)
+        if n > best:
+            office, best = i, n
+    by_name, n_names = find_name_col(df, NameMatcher(agents_df))
+    if n_names > best:
+        office = by_name   # no office number in this file: use the office name
+    date, best = None, 0.0
+    for i in range(df.shape[1]):
+        vals = df.iloc[:, i].dropna()
+        if i == office or len(vals) == 0:
+            continue
+        share = float(topup_dates(vals.head(300)).notna().mean())
+        if share < 0.7:
+            continue
+        score = share + (1 if any(w in heads[i] for w in DATE_WORDS) else 0)
+        if score > best:
+            date, best = i, score
+    amount, best, sure = None, None, False
+    for i in range(df.shape[1]):
+        vals = df.iloc[:, i].dropna()
+        if i in (office, date) or len(vals) == 0:
+            continue
+        num = to_amount(vals)
+        if num.notna().mean() < 0.7:
+            continue
+        num = num.dropna()
+        if (num.abs() >= 1e9).mean() > 0.5:
+            continue   # phone numbers / transaction ids
+        word = max([p for w, p in AMOUNT_WORDS if w in heads[i]] or [0])
+        if any(w in heads[i] for w in NOT_AMOUNT_WORDS):
+            word -= 12
+        if len(num) > 2 and (num.diff().dropna() == 1).all():
+            word -= 12   # row numbers 1, 2, 3 ...
+        score = (word, float(num.abs().median()))
+        if best is None or score > best:
+            amount, best, sure = i, score, word > 0
+    return office, amount, date, sure
+
+
+def topup_columns(df, label, agents_df, need_office):
+    # guessed columns, with boxes to correct them. returns (office, amount, date) positions
+    office, amount, date, sure = guess_topup_cols(df, agents_df)
+    problem = amount is None or not sure or date is None or (need_office and office is None)
+    opts = [None] + list(range(df.shape[1]))
+    sig = label + str(abs(hash("|".join(str(c) for c in df.columns))) % 10**8)
+
+    def show(i):
+        return "ماكو" if i is None else letter_of(i) + " - " + str(df.columns[i])
+
+    with st.expander("أعمدة " + label + " (غيّرها إذا غلط)", expanded=problem):
+        if problem:
+            st.warning("ما متأكد من أعمدة هذا الملف، تأكد منها هنا")
+        office = st.selectbox("رقم أو اسم المكتب", opts, index=opts.index(office), format_func=show, key=sig + "_o")
+        amount = st.selectbox("مبلغ الرصيد", opts, index=opts.index(amount), format_func=show, key=sig + "_a")
+        date = st.selectbox("التاريخ", opts, index=opts.index(date), format_func=show, key=sig + "_d")
+    return office, amount, date
+
+
+def topup_rows(df, cols, agents_df, label):
+    # clean rows of a top-up file: key / amount / date, without total rows
+    office, amount, date = cols
+    is_total = pd.Series(False, index=df.index)
+    for i in range(df.shape[1]):
+        is_total = is_total | df.iloc[:, i].map(norm_name).isin(TOTAL_WORDS)
+    out = pd.DataFrame({
+        "key": df.iloc[:, office].apply(last10) if office is not None else None,
+        "amount": to_amount(df.iloc[:, amount]),
+        "date": topup_dates(df.iloc[:, date]) if date is not None else pd.NaT,
+    }, index=df.index)
+    bad = pd.Series(False, index=df.index)
+    for i in range(df.shape[1]):
+        bad = bad | df.iloc[:, i].astype(str).str.strip().str.lower().str.contains(BAD_STATUS, regex=True)
+    out["bad"] = bad
+    out = out[~is_total & out["amount"].notna()].copy()
+    if office is not None and len(out) > 0:
+        col = df.iloc[:, office].loc[out.index]
+        # is the chosen column numbers or names?
+        has_letters = letters_in(col.dropna()).mean() > 0.5
+        out["key"] = fill_keys_by_name(df.loc[out.index], out["key"], agents_df, label, office if has_letters else None)
+    return out
+
+
+def topup_in_period(rows, has_date, period, label):
+    if has_date and period is not None:
+        p0 = pd.Timestamp(period[0]).normalize()
+        p1 = pd.Timestamp(period[1]).normalize() + pd.Timedelta(days=1)
+        lost = rows[rows["date"].isna()]
+        if len(lost) > 0:
+            st.warning(label + ": صفوف بدون تاريخ مقروء ما انحسبت: " + str(len(lost))
+                       + " (مبلغها " + "{:,.0f}".format(lost["amount"].sum()) + ")")
+        rows = rows[(rows["date"] >= p0) & (rows["date"] < p1)]
+    elif not has_date:
+        st.warning(label + ": ماكو عمود تاريخ، انحسب الملف كله")
+    n_bad = int(rows["bad"].sum())
+    if n_bad:
+        st.warning(label + ": أكو " + str(n_bad) + " صف حالته فاشل أو ملغي ومحسوب ضمن المجموع (مبلغه "
+                   + "{:,.0f}".format(rows.loc[rows["bad"], "amount"].sum()) + ")")
+    return rows
+
+
+def topup_offices(rows, agents_df):
+    # credit per office
+    r = rows.copy()
+    r["key"] = r["key"].fillna("بدون رقم")
+    g = r.groupby("key")["amount"]
+    out = pd.DataFrame({"عدد التحويلات": g.size(), "الرصيد المحوّل": g.sum().round(2)})
+    out = out.sort_values("الرصيد المحوّل", ascending=False).reset_index().rename(columns={"key": T["office_no"]})
+    names = dict(zip(agents_df["key"], agents_df[T["office_name"]]))
+    reps = dict(zip(agents_df["key"], agents_df[T["rep"]]))
+    out.insert(0, T["office_name"], out[T["office_no"]].map(names).fillna(T["unmatched"]))
+    out.insert(2, T["rep"], out[T["office_no"]].map(reps).fillna("").astype(str))
+    return out
+
+
+def simple_agents(agents):
+    # agents: A = office name, B = office number, C = rep
+    df = pd.DataFrame({
+        "key": agents.iloc[:, 1].apply(last10),
+        T["office_name"]: agents.iloc[:, 0],
+        T["rep"]: agents.iloc[:, 2] if agents.shape[1] > 2 else "",
+    })
+    return df.dropna(subset=["key"]).drop_duplicates("key")
+
+
+# ===== tab "عمولات": offices that have a number in the received top-up file + prices of the bundles =====
+try:
+    PRICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "commission_prices.json")
+except NameError:
+    PRICES_FILE = "commission_prices.json"
+COMM = "العمولة"
+COMM_ONE = "عمولة الباقة الواحدة"
+
+
+def load_prices():
+    try:
+        with open(PRICES_FILE, "r", encoding="utf-8") as f:
+            return {str(k): float(v) for k, v in json.load(f).items()}
+    except Exception:
+        return {}
+
+
+def save_prices(prices):
+    try:
+        with open(PRICES_FILE, "w", encoding="utf-8") as f:
+            json.dump(prices, f, ensure_ascii=False)
+        return True
+    except Exception:
+        return False
+
+
+def commission_base(rec_p, bundle_df, agents_df):
+    # one row per office number of the received file, with its bundle counts.
+    # returns (table, bundle columns)
+    r = rec_p[rec_p["key"].map(lambda k: isinstance(k, str) and k.isdigit())]
+    names = dict(zip(agents_df["key"], agents_df[T["office_name"]]))
+    reps = dict(zip(agents_df["key"], agents_df[T["rep"]]))
+    got = r.groupby("key")["amount"].sum().round(2)
+    out = pd.DataFrame({T["office_no"]: list(got.index), TBB_REC: got.values})
+    out.insert(0, T["office_name"], out[T["office_no"]].map(names).fillna(T["unmatched"]))
+    out.insert(2, T["rep"], out[T["office_no"]].map(reps).fillna("").astype(str))
+    cols = []
+    if bundle_df is not None and len(bundle_df) > 0:
+        b = bundle_df.set_index(T["office_no"]).drop(columns=[T["office_name"], T["rep"]])
+        b = b.reindex(out[T["office_no"]]).fillna(0).astype(int)
+        cols = [c for c in b.columns if b[c].sum() > 0]
+        for c in cols:
+            out[c] = b[c].values
+    return out, cols
+
+
+def add_commission(base, cols, prices):
+    out = base.copy()
+    out["عدد الباقات"] = out[cols].sum(axis=1) if cols else 0
+    out[COMM] = sum((out[c] * float(prices.get(c, 0) or 0) for c in cols), pd.Series(0.0, index=out.index))
+    return out.sort_values([COMM, "عدد الباقات"], ascending=False, kind="stable").reset_index(drop=True)
+
+
+def commission_page(ctx):
+    st.title("عمولات")
+    if ctx.get("rec") is None:
+        st.info("ارفع ملف التبب المستلم بالتبويب الأول حتى تطلع المكاتب هنا")
+        return
+    base, cols = commission_base(ctx["rec"], ctx.get("bundles"), ctx["agents"])
+    no_num = int(len(ctx["rec"]) - ctx["rec"]["key"].map(lambda k: isinstance(k, str) and k.isdigit()).sum())
+    if no_num:
+        st.warning("صفوف بالتبب المستلم بدون رقم مكتب وما دخلت هنا: " + str(no_num))
+    if len(base) == 0:
+        st.info("ما لقيت أرقام مكاتب بملف التبب المستلم")
+        return
+    if ctx.get("bundles") is None:
+        st.info("ارفع تقرير الباقات بالتبويب الأول حتى تنحسب العمولة")
+    prices = {}
+    if cols:
+        st.subheader("أسعار العمولة")
+        st.caption("اكتب عمولة كل باقة، والمجموع ينحسب مباشرة")
+        if "comm_prices" not in st.session_state:
+            st.session_state["comm_prices"] = load_prices()
+        start = st.session_state["comm_prices"]
+        table = pd.DataFrame({T["bundle_lbl"]: cols, "العدد": [int(base[c].sum()) for c in cols],
+                              COMM_ONE: [float(start.get(c, 0)) for c in cols]})
+        sig = str(abs(hash("|".join(cols))) % 10**8)
+        edited = st.data_editor(
+            table, hide_index=True, disabled=[T["bundle_lbl"], "العدد"], key="comm_edit_" + sig,
+            column_config={COMM_ONE: st.column_config.NumberColumn(min_value=0, step=250, format="%d")},
+        )
+        prices = {c: float(v) if pd.notna(v) else 0.0 for c, v in zip(edited[T["bundle_lbl"]], edited[COMM_ONE])}
+        saved = load_prices()
+        if any(saved.get(c, 0) != v for c, v in prices.items()):
+            saved.update(prices)
+            if not save_prices(saved):
+                st.caption("ما كدرت أحفظ الأسعار على السيرفر، تبقى للجلسة الحالية بس")
+        zero = [c for c in cols if prices[c] == 0]
+        if zero:
+            st.warning("باقات بعدها بدون سعر (" + str(len(zero)) + "): " + " ، ".join(zero[:12]))
+    result = add_commission(base, cols, prices)
+    m1, m2, m3 = st.columns(3)
+    m1.metric("عدد المكاتب", len(result))
+    m2.metric("عدد الباقات", "{:,}".format(int(result["عدد الباقات"].sum())))
+    m3.metric("مجموع العمولة", "{:,.0f}".format(result[COMM].sum()))
+    show_table(result, commas=True)
+    price_df = pd.DataFrame({T["bundle_lbl"]: cols, COMM_ONE: [prices[c] for c in cols]})
+    st.download_button("تحميل العمولات (إكسل)",
+                       data=format_excel(result, [("الأسعار", price_df)] if cols else None, first_name="عمولات", commas=True),
+                       file_name="عمولات.xlsx", mime=XLSX_MIME, key="dl_comm")
+
+
+def main_page():
+    # returns what the tab "عمولات" needs
+    ctx = {"rec": None, "bundles": None, "agents": None}
+    st.title(T["title"])
+
+    c1, c2 = st.columns(2)
+    c3, c4 = st.columns(2)
+    with c1:
+        agents_file = st.file_uploader(T["up_agents"], key="agents")
+    with c2:
+        dist_file = st.file_uploader(T["up_dist"], key="dist")
+    with c3:
+        bnd_file = st.file_uploader(T["up_bnd"], key="bnd")
+    with c4:
+        live_file = st.file_uploader(T["up_live"], key="live")
+    c5, c6 = st.columns(2)
+    with c5:
+        rec_file = st.file_uploader("ارفع ملف " + TBB_REC, key="tbb_rec")
+    with c6:
+        off_file = st.file_uploader("ارفع ملف " + TBB_OFF, key="tbb_off")
+
+    if agents_file is None:
+        st.info(T["q_required"])
+    else:
+        agents = None
+        dist = None
+        bnd = None
+        live = None
+        tbb_rec = None
+        tbb_off = None
+
+        if agents_file is not None:
+            with c1:
+                sh = load_report(agents_file, T["agents"])
+                if sh is not None:
+                    agents = pick_sheet(sh, T["agents"])
+        if dist_file is not None:
+            with c2:
+                sh = load_report(dist_file, T["dist"])
+                if sh is not None:
+                    dist = pick_sheet(sh, T["dist"])
+        if bnd_file is not None:
+            with c3:
+                sh = load_report(bnd_file, T["bnd"])
+                if sh is not None:
+                    bnd = pick_sheet(sh, T["bnd"])
+        if live_file is not None:
+            with c4:
+                sh = load_report(live_file, T["live"])
+                if sh is not None:
+                    live = pick_sheet(sh, T["live"])
+        if rec_file is not None:
+            with c5:
+                sh = load_report(rec_file, TBB_REC)
+                if sh is not None:
+                    tbb_rec = pick_sheet(sh, TBB_REC)
+        if off_file is not None:
+            with c6:
+                sh = load_report(off_file, TBB_OFF)
+                if sh is not None:
+                    tbb_off = pick_sheet(sh, TBB_OFF)
+
+        if agents is not None:
+            with st.expander(T["preview"]):
+                if agents is not None:
+                    st.write(T["agents"])
+                    st.dataframe(agents.head(5))
+                if dist is not None:
+                    st.write(T["dist"])
+                    st.dataframe(dist.head(5))
+                if bnd is not None:
+                    st.write(T["bnd"])
+                    st.dataframe(bnd.head(5))
+                if live is not None:
+                    st.write(T["live"])
+                    st.dataframe(live.head(5))
+                if tbb_rec is not None:
+                    st.write(TBB_REC)
+                    st.dataframe(tbb_rec.head(5))
+                if tbb_off is not None:
+                    st.write(TBB_OFF)
+                    st.dataframe(tbb_off.head(5))
+
+            agents_df = simple_agents(agents)
+            rec_rows = off_rows = None
+            rec_dated = off_dated = False
+            if tbb_rec is not None:
+                cols = topup_columns(tbb_rec, TBB_REC, agents_df, False)
+                rec_dated = cols[2] is not None
+                if cols[1] is not None:
+                    rec_rows = topup_rows(tbb_rec, cols, agents_df, TBB_REC)
+            if tbb_off is not None:
+                cols = topup_columns(tbb_off, TBB_OFF, agents_df, True)
+                off_dated = cols[2] is not None
+                if cols[0] is not None and cols[1] is not None:
+                    off_rows = topup_rows(tbb_off, cols, agents_df, TBB_OFF)
+
+            date_sets = []
+            if dist is not None:
+                date_sets.append(read_dates(dist.iloc[:, 8]))
+            if off_rows is not None and off_dated:
+                date_sets.append(off_rows["date"])
+            if rec_rows is not None and rec_dated:
+                date_sets.append(rec_rows["date"])
+            period, period_name = (None, None)
+            if date_sets:
+                period, period_name = pick_period(pd.concat(date_sets, ignore_index=True), date_sets[0])
+            blocked = bool(date_sets) and period is None
+
+            if all(x is None for x in (dist, bnd, tbb_rec, tbb_off)):
+                st.info("ارفع أي ملف ثاني والنتيجة تطلع مباشرة")
+            elif not blocked:
+                try:
+                    sheets = []
+                    ctx["agents"] = agents_df
+                    if dist is not None or bnd is not None:
+                        dist_df, bundle_df = compute(agents, dist, bnd, live, period)
+                        if dist_df is not None:
+                            sheets.append(("توزيع " + period_name, dist_df))
+                        ctx["bundles"] = bundle_df
+                        if bundle_df is not None:
+                            sheets.append((T["bnd"], bundle_df))
+
+                    received = sent = None
+                    if rec_rows is not None:
+                        rec_p = topup_in_period(rec_rows, rec_dated, period, TBB_REC)
+                        ctx["rec"] = rec_p
+                        received = float(rec_p["amount"].sum())
+                    if off_rows is not None:
+                        off_p = topup_in_period(off_rows, off_dated, period, TBB_OFF)
+                        sent = float(off_p["amount"].sum())
+                        if len(off_p) > 0:
+                            sheets.append((TBB_OFF, topup_offices(off_p, agents_df)))
+                    if received is not None or sent is not None:
+                        st.subheader(TBB_SUM + (" - " + period_name if period_name else ""))
+                        items = []
+                        if received is not None:
+                            items.append(("المستلم", received))
+                        if sent is not None:
+                            items.append(("المحوّل للمكاتب", sent))
+                        if received is not None and sent is not None:
+                            items.append(("الباقي عندك", received - sent))
+                        for box, (nm, v) in zip(st.columns(len(items)), items):
+                            box.metric(nm, "{:,.0f}".format(v))
+                        sheets.append((TBB_SUM, pd.DataFrame(items, columns=["البند", "المبلغ"])))
+
+                    for name, df in sheets:
+                        if name == TBB_SUM:
+                            continue   # already shown as cards
+                        st.subheader(name)
+                        if len(df) > 0:
+                            show_table(df, commas=name == TBB_OFF)
+                        else:
+                            st.info(T["bnd_empty"])
+                    if sheets:
+                        st.download_button(
+                            T["download"],
+                            data=format_excel(sheets[0][1], sheets[1:], first_name=sheets[0][0], commas=True),
+                            file_name=report_file_name(),
+                            mime=XLSX_MIME,
+                        )
+                except Exception:
+                    st.error(T["err"])
+                    st.code(traceback.format_exc())
+    return ctx
+
+
+tab_main, tab_comm = st.tabs(["التقرير الرئيسي", "عمولات"])
+with tab_main:
+    page_data = main_page()
+with tab_comm:
+    commission_page(page_data)
