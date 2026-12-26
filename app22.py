@@ -1108,10 +1108,16 @@ def _render_table(df, commas=False):
 # ===== top-up (credit) files =====
 TBB_REC = "التبب المستلم من الشركة"
 TBB_OFF = "التبب المستلم للمكاتب"
-# usual columns (office number, amount): company file A and B, offices file A and L.
+# usual columns (office number, amount): company file A and B, offices file A and I (header "التبب المستلم").
 # if the column does not hold the right thing the page looks for it, and it can be changed by hand
 REC_COLS = (0, 1)
-OFF_COLS = (0, 11)
+OFF_COLS = (0, 8)
+
+
+def is_received_head(h):
+    # the header "التبب المستلم", also when written a little differently
+    k = name_key(h)
+    return "تبب" in k and "مستلم" in k
 THOUSANDS_LIMIT = 100000   # offices file: 7000 means 7,000,000. bigger written numbers are taken as they are
 TBB_SUM = "ملخص الرصيد"
 
@@ -1155,11 +1161,11 @@ def fix_header(df):
         v = [norm_name(x) for x in vals]
         return any(w in x for x in v for w, _ in AMOUNT_WORDS) + any(w in x for x in v for w in DATE_WORDS)
 
-    if hits(df.columns) == 2:
+    if hits(df.columns) == 2 or any(is_received_head(c) for c in df.columns):
         return df
     for i in range(min(len(df), 15)):
         row = df.iloc[i]
-        if hits(row) == 2 and row.notna().sum() >= 3:
+        if (hits(row) == 2 or any(is_received_head(x) for x in row)) and row.notna().sum() >= 3:
             out = df.iloc[i + 1:].reset_index(drop=True)
             out.columns = ["Unnamed: " + str(j) if pd.isna(x) else str(x).strip() for j, x in enumerate(row)]
             return out
@@ -1232,6 +1238,9 @@ def guess_topup_cols(df, agents_df, usual):
         score = (word, float(num.abs().median()))
         if best is None or score > best:
             amount, best, sure = i, score, word > 0
+    named = [i for i in range(df.shape[1]) if is_received_head(df.columns[i]) and i != office]
+    if named and to_amount(df.iloc[:, named[0]].dropna()).notna().any():
+        amount_choice = named[0]   # the header decides, even if the column moves
     if df.shape[1] > amount_choice and amount_choice != office:
         vals = to_amount(df.iloc[:, amount_choice].dropna())
         if len(vals) and vals.notna().mean() >= 0.5 and (vals.abs() >= 1e9).mean() < 0.5:
