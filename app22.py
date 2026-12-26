@@ -1650,7 +1650,79 @@ def compare_page(ctx):
                        file_name="المقارنة.xlsx", mime=XLSX_MIME, key="dl_cmp")
 
 
-# ===== tab "عمولات": offices that have a number in the received top-up file + prices of the bundles =====
+# ===== tab "حسابات المندوبين" =====
+REP_NONE = "بدون مندوب"
+
+
+def rep_accounts(rec, off, dist_df, agents_df):
+    # returns (one row per rep, one row per office). rec or dist_df can be None
+    has_rec = rec is not None
+    t, _ = topup_compare(rec if has_rec else off.iloc[0:0], off, agents_df)
+    rows = pd.DataFrame({
+        T["rep"]: t[T["rep"]], T["office_no"]: t[T["office_no"]], T["office_name"]: t[T["office_name"]],
+        "التبب بملف المكاتب": t["بملف المكاتب"],
+    })
+    if has_rec:
+        rows["من الشركة"], rows["الفرق"], rows["الحالة"] = t["من الشركة"], t["الفرق"], t["الحالة"]
+    if dist_df is not None:
+        lines = dist_df.set_index(T["office_no"])
+        extra = lines[~lines.index.isin(rows[T["office_no"]])].reset_index()
+        if len(extra):
+            more = extra[[T["rep"], T["office_no"], T["office_name"]]].copy()
+            for c in rows.columns[3:]:
+                more[c] = "" if c == "الحالة" else 0
+            rows = pd.concat([rows, more[list(rows.columns)]], ignore_index=True)
+        rows["الخطوط الموزعة"] = rows[T["office_no"]].map(lines[T["total"]]).fillna(0).astype(int)
+    # the same rep written a little differently is one rep
+    first = {}
+    for r in rows[T["rep"]]:
+        first.setdefault(name_key(r), str(r).strip())
+    rows[T["rep"]] = [first[name_key(r)] if name_key(r) else REP_NONE for r in rows[T["rep"]]]
+    g = rows.groupby(T["rep"])
+    out = pd.DataFrame({"عدد المكاتب": g.size()})
+    for c in ("التبب بملف المكاتب", "من الشركة", "الفرق", "الخطوط الموزعة"):
+        if c in rows.columns:
+            out[c] = g[c].sum()
+    if has_rec:
+        out["مكاتب بيها اختلاف"] = g["الحالة"].apply(lambda x: int((~x.isin([ST_OK, ""])).sum()))
+    out = out.sort_values("التبب بملف المكاتب", ascending=False).reset_index()
+    return out, rows.sort_values("التبب بملف المكاتب", ascending=False, kind="stable").reset_index(drop=True)
+
+
+def rep_page(ctx):
+    st.title("حسابات المندوبين")
+    if ctx.get("off_all") is None or ctx.get("agents") is None:
+        st.info("ارفع بالتبويب الأول ملف الوكلاء و" + TBB_OFF + " حتى تطلع حسابات المندوبين")
+        return
+    table, rows = rep_accounts(ctx["rec_all"], ctx["off_all"], ctx["dist"], ctx["agents"])
+    if len(table) == 0:
+        st.info("ماكو مكاتب بالملف")
+        return
+    st.caption("بدون الشراء والشوب. التبب للملف كله"
+               + (" | الخطوط الموزعة: " + ctx["period"] if ctx["dist"] is not None else ""))
+    m = st.columns(3)
+    m[0].metric("عدد المندوبين", int((table[T["rep"]] != REP_NONE).sum()))
+    m[1].metric("عدد المكاتب", int(table["عدد المكاتب"].sum()))
+    m[2].metric("مجموع التبب", "{:,.0f}".format(table["التبب بملف المكاتب"].sum()))
+    show_table(table, commas=True)
+    st.subheader("حساب مندوب")
+    who = st.selectbox("المندوب", list(table[T["rep"]]), key="rep_who")
+    show_table(rows[rows[T["rep"]] == who].reset_index(drop=True), commas=True)
+    sheets, used = [], {"المندوبين"}
+    for r in table[T["rep"]]:
+        nm = base = re.sub(r"[\\/*?:\[\]]", " ", r).strip()[:26] or "مندوب"
+        n = 2
+        while nm in used:
+            nm = base + " " + str(n)
+            n += 1
+        used.add(nm)
+        sheets.append((nm, rows[rows[T["rep"]] == r].reset_index(drop=True)))
+    st.download_button("تحميل حسابات المندوبين (إكسل)",
+                       data=format_excel(table, sheets, first_name="المندوبين", commas=True),
+                       file_name="حسابات المندوبين.xlsx", mime=XLSX_MIME, key="dl_reps")
+
+
+# ===== page "عمولات" (its tab is hidden now, call commission_page(page_data) in a tab to bring it back): offices that have a number in the received top-up file + prices of the bundles =====
 try:
     PRICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "commission_prices.json")
 except NameError:
@@ -1754,7 +1826,7 @@ def commission_page(ctx):
 
 def main_page():
     # returns what the tab "عمولات" needs
-    ctx = {"rec": None, "off": None, "cols": {}, "both": 0, "parts": None, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
+    ctx = {"rec": None, "off": None, "cols": {}, "both": 0, "dist": None, "parts": None, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
     st.title(T["title"])
 
     c1, c2 = st.columns(2)
@@ -1907,6 +1979,7 @@ def main_page():
                         if dist_df is not None:
                             sheets.append(("توزيع " + period_name, dist_df))
                         ctx["bundles"] = bundle_df
+                        ctx["dist"] = dist_df
                         if bundle_df is not None:
                             sheets.append((T["bnd"], bundle_df))
 
@@ -1956,10 +2029,10 @@ def main_page():
     return ctx
 
 
-tab_main, tab_cmp, tab_comm = st.tabs(["التقرير الرئيسي", "المقارنة", "عمولات"])
+tab_main, tab_cmp, tab_rep = st.tabs(["التقرير الرئيسي", "المقارنة", "حسابات المندوبين"])
 with tab_main:
     page_data = main_page()
 with tab_cmp:
     compare_page(page_data)
-with tab_comm:
-    commission_page(page_data)
+with tab_rep:
+    rep_page(page_data)
