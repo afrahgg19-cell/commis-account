@@ -1690,6 +1690,7 @@ ACC_COLS = {
     "net": (lambda h: "شهري" not in h and ("نت" in h.split() or "فارغ" in h.replace(" ", "")), 5),
     "note": (lambda h: "ملاحظ" in h or "ملاحض" in h, 6),
     "all": (lambda h: "تبب" in h and "كلي" in h, 7),
+    "recv": (is_received_head, 8),
     "month": (lambda h: "شهري" in h, 15),
     "router": (lambda h: "راوتر" in h, 16),
     "mifi": (lambda h: "ماي" in h and "فاي" in h, 17),
@@ -1805,7 +1806,7 @@ def load_rep_prices():
         return {}
 
 
-def account_rows(rows, heads, where, paid_cols, paid_k):
+def account_rows(rows, heads, where, paid_cols, paid_k, agents_df):
     # one line per row of the offices file: counts + which price every count takes.
     # returns (table, rows to check, number of left out purchase / shop rows)
     def num(vals, k):
@@ -1830,8 +1831,19 @@ def account_rows(rows, heads, where, paid_cols, paid_k):
             continue   # a line of sums or an empty line
         if any(norm_name(v) in TOTAL_WORDS for v in vals if isinstance(v, str)):
             continue
-        if re.search(r"شرا[ءئ]|شرا$", name_key(who)) or key in shops or "شوب" in (name_key(name), name_key(who)):
+        if key in shops or "شوب" in (name_key(name), name_key(who)):
             left += 1
+            continue
+        if re.search(r"شرا[ءئ]|شرا$", name_key(who)):
+            amount = num(vals, "recv")
+            amount *= 1000 if abs(amount) < THOUSANDS_LIMIT else 1   # 7000 is written for 7,000,000
+            paid = sum(num(vals, i) for i in paid_cols) * (1000 if paid_k else 1)
+            out.append([r, None, key or "", name, "", 0, 0, 0, 0, 0, 0, 0, "", "", "", paid, amount])
+            why = [] if amount else ["شراء بدون مبلغ بعمود التبب المستلم"]
+            if any(num(vals, k) for k in ("red", "use", "net", "month", "router", "mifi", "blank")):
+                why.append("سطر شراء بيه خطوط أو أجهزة وما انحسبت")
+            if why:
+                check.append([r, name, who, txt(where.get("note")), " + ".join(why)])
             continue
         who = first.setdefault(name_key(who), who) or REP_NONE
         red, use, net = num(vals, "red"), num(vals, "use"), num(vals, "net")
@@ -1863,11 +1875,22 @@ def account_rows(rows, heads, where, paid_cols, paid_k):
                 pr, pu, pn = got.get("red", ""), got.get("use", ""), got.get("net", "")
         paid = sum(num(vals, i) for i in paid_cols) * (1000 if paid_k else 1)
         out.append([r, who, key or "", name, note, red, use, net, num(vals, "month"), num(vals, "router"),
-                    num(vals, "mifi"), num(vals, "blank"), pr if red else "", pu if use else "", pn if net else "", paid])
+                    num(vals, "mifi"), num(vals, "blank"), pr if red else "", pu if use else "", pn if net else "", paid, 0.0])
         if why:
             check.append([r, name, who, note, why])
     cols = ["سطر", "المندوب", T["office_no"], T["office_name"], "الملاحظة", "ريد", "يوز", "نت", P_MONTH, P_ROUTER,
-            P_MIFI, P_BLANK, "_r", "_u", "_n", "المسدد"]
+            P_MIFI, P_BLANK, "_r", "_u", "_n", "المسدد", BUY]
+    # a purchase belongs to the rep of the same office: from its other rows, then from the agents file
+    rep_of = {}
+    for row in out:
+        if row[1] and row[1] != REP_NONE:
+            rep_of.setdefault(row[2] or name_key(row[3]), row[1])
+    for k, who in zip(agents_df["key"], agents_df[T["rep"]]):
+        if not pd.isna(who) and str(who).strip() and "شرا" not in name_key(who):
+            rep_of.setdefault(k, first.get(name_key(who), str(who).strip()))
+    for row in out:
+        if row[1] is None:
+            row[1] = rep_of.get(row[2] or name_key(row[3]), REP_NONE)
     return (pd.DataFrame(out, columns=cols),
             pd.DataFrame(check, columns=["سطر الإكسل", T["office_name"], "المندوب", "الملاحظة", "السبب"]), left)
 
@@ -1875,6 +1898,7 @@ def account_rows(rows, heads, where, paid_cols, paid_k):
 LINE, NET = "ريد ويوز", "نت"
 ITEMS = (P_MONTH, P_ROUTER, P_MIFI, P_BLANK)
 KINDS = (LINE, NET) + ITEMS
+BUY = "تبب شراء"   # rows with "شراء" in the rep column: their received credit goes on the account of the office
 ITEM, COUNT, PRICE, AMOUNT = "الصنف", "العدد", "السعر", "المبلغ"
 try:
     ITEM_PRICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "item_prices.json")
@@ -1885,7 +1909,7 @@ except NameError:
 def account_table(acc, prices, own):
     # one table for everything: first the lines and net of every office, under them monthly / router / mifi / blank.
     # every row has its own price. own = prices changed by hand {id: price}; the others take the general price
-    top, low, seen = [], [], {}
+    top, low, last, seen = [], [], [], {}
     for r in acc.to_dict("records"):
         parts = {}
         for c, k in (("ريد", "_r"), ("يوز", "_u")):
@@ -1894,6 +1918,8 @@ def account_table(acc, prices, own):
         if r["نت"]:
             parts[(NET, r["_n"])] = r["نت"]
         parts.update({(it, it): r[it] for it in ITEMS if r[it]})
+        if r[BUY]:
+            parts[(BUY, "")] = 1
         if not parts and r["المسدد"]:
             parts[(LINE, "")] = 0   # paid without taking anything
         first = True
@@ -1901,17 +1927,17 @@ def account_table(acc, prices, own):
             base = (r[T["office_no"]] or name_key(r[T["office_name"]])) + "|" + it
             seen[base] = seen.get(base, 0) + 1
             key = base + "|" + str(seen[base])
-            general = float(prices.get(kind, 0)) if kind else 0.0
+            general = float(r[BUY]) if it == BUY else float(prices.get(kind, 0)) if kind else 0.0
             price = float(own.get(key, general))
             row = [key, kind, general, r["المندوب"], r[T["office_no"]], r[T["office_name"]],
                    r["الملاحظة"] if it in (LINE, NET) else "", it, n, price, n * price, r["المسدد"] if first else 0.0]
             first = False
-            (low if it in ITEMS else top).append(row)
-    return pd.DataFrame(top + low, columns=["_id", "_k", "_g", "المندوب", T["office_no"], T["office_name"],
+            (last if it == BUY else low if it in ITEMS else top).append(row)
+    return pd.DataFrame(top + low + last, columns=["_id", "_k", "_g", "المندوب", T["office_no"], T["office_name"],
                                             "الملاحظة", ITEM, COUNT, PRICE, AMOUNT, "المسدد"])
 
 
-REP_SUMS = list(KINDS) + ["المجموع", "المسدد", "الباقي"]
+REP_SUMS = list(KINDS) + [BUY, "المجموع", "المسدد", "الباقي"]
 
 
 def money_by_rep(table, acc):
@@ -1920,6 +1946,7 @@ def money_by_rep(table, acc):
     out = counts.reindex(columns=list(KINDS), fill_value=0).astype(float)
     out.columns.name = None
     out.insert(0, "عدد المكاتب", acc.groupby("المندوب")[T["office_name"]].nunique().reindex(out.index))
+    out[BUY] = table[table[ITEM] == BUY].groupby("المندوب")[AMOUNT].sum().reindex(out.index).fillna(0.0).astype(float)
     out["المجموع"], out["المسدد"] = g[AMOUNT].sum(), g["المسدد"].sum()
     out["الباقي"] = out["المجموع"] - out["المسدد"]
     return out.sort_values("المجموع", ascending=False).reset_index()
@@ -1974,8 +2001,8 @@ def accounts_excel(table, reps, prices):
     for n, row in enumerate(recs, start=2):
         n_ = str(n)
         ws_r.append([excel_text(row[h]) for h in r_heads])
-        for h in KINDS:
-            ws_r[rc[h] + n_] = ("=SUMIFS(" + area(COUNT) + "," + area("المندوب") + ",$A" + n_ + ","
+        for h in list(KINDS) + [BUY]:
+            ws_r[rc[h] + n_] = ("=SUMIFS(" + area(AMOUNT if h == BUY else COUNT) + "," + area("المندوب") + ",$A" + n_ + ","
                                 + area(ITEM) + "," + rc[h] + "$1)")
         for h, src in (("المجموع", AMOUNT), ("المسدد", "المسدد")):
             ws_r[rc[h] + n_] = "=SUMIFS(" + area(src) + "," + area("المندوب") + ",$A" + n_ + ")"
@@ -2070,8 +2097,8 @@ def take_item_edits():
 def money_page(ctx):
     top_box = st.container()   # the download button is the first thing on the page
     raw, sheet = ctx["off_raw"], PICKED.get(TBB_OFF)
-    if raw is None:
-        st.info("ارفع بالتبويب الأول " + TBB_OFF + " حتى تطلع الحسابات")
+    if raw is None or ctx["agents"] is None:
+        st.info("ارفع بالتبويب الأول ملف الوكلاء و" + TBB_OFF + " حتى تطلع الحسابات")
         return
     if detect_kind(raw) != "xlsx":
         st.error("احفظ ملف المكاتب بصيغة xlsx حتى أكدر أقرا المعادلات مال التبب الكلي")
@@ -2117,7 +2144,7 @@ def money_page(ctx):
     else:
         st.warning("ما لقيت عمود المسدد لوحدي، اختاره من فوك حتى يطلع الباقي")
 
-    acc, check, left = account_rows(rows, heads, where, paid_cols, paid_k)
+    acc, check, left = account_rows(rows, heads, where, paid_cols, paid_k, ctx["agents"])
     if len(acc) == 0:
         st.info("ماكو سطور بيها مكاتب بهذا الشيت")
         return
@@ -2136,7 +2163,9 @@ def money_page(ctx):
             st.error("ما كدرت أسوي ملف الإكسل، صور هذا الخطأ")
             st.code(traceback.format_exc())
     if left:
-        st.caption("سطور شراء وشوب ما محسوبة: " + str(left))
+        st.caption("سطور الشوب ما محسوبة: " + str(left))
+    if reps[BUY].sum():
+        st.caption("من ضمن المبلغ الكلي، تبب شراء: " + "{:,.0f}".format(reps[BUY].sum()))
     if len(check):
         st.warning("سطور لازم تراجعها (" + str(len(check)) + "). الخط اللي ما عرفت سعره محسوب صفر")
         st.dataframe(check.astype(str), hide_index=True)
