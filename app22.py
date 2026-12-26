@@ -2507,7 +2507,7 @@ def investor_page(ctx):
     if len(table) == 0:
         st.info("ماكو خطوط بهذا الشيت")
         return
-    m = st.columns(4)
+    m = st.columns(6)
     m[0].metric("عدد الخطوط", "{:,.0f}".format(table["عدد الخطوط"].sum()))
     m[1].metric(INV_LINES, "{:,.0f}".format(table[INV_LINES].sum()))
     m[2].metric(INV_TOP, "{:,.0f}".format(table[INV_TOP].sum()))
@@ -2538,6 +2538,8 @@ def investor_page(ctx):
         rates = rates_editor([K_ALL], {K_ALL: INV_RATES}, "inv_rates", "inv_rates_edit")
         res = settlement(base, rows_b, rates, com["cats"], set(base.index), com["lines"], "حساب المستثمر", fines=False)
         ctx["inv_out"] = res["out"]
+        m[4].metric(COM, "{:,.0f}".format(res["out"][COM].sum()))
+        m[5].metric("الصافي", "{:,.0f}".format(res["out"]["الصافي"].sum()))
         with view_box:
             settle_view(res, "settle_who")
             if skipped:
