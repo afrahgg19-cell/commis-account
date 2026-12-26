@@ -1108,8 +1108,10 @@ def _render_table(df, commas=False):
 # ===== top-up (credit) files =====
 TBB_REC = "التبب المستلم من الشركة"
 TBB_OFF = "التبب المستلم للمكاتب"
-REC_OFFICE_COL = 11   # company file: L = office number
-OFF_OFFICE_COL = 0    # offices file: A = office number
+# usual columns (office number, amount): company file A and B, offices file A and L.
+# if the column does not hold the right thing the page looks for it, and it can be changed by hand
+REC_COLS = (0, 1)
+OFF_COLS = (0, 11)
 THOUSANDS_LIMIT = 100000   # offices file: 7000 means 7,000,000. bigger written numbers are taken as they are
 TBB_SUM = "ملخص الرصيد"
 
@@ -1180,7 +1182,8 @@ def is_purchase(df, any_col):
     return bad
 
 
-def guess_topup_cols(df, agents_df, first_choice):
+def guess_topup_cols(df, agents_df, usual):
+    first_choice, amount_choice = usual
     # finds the office / amount / date columns. returns (office, amount, date, sure) ; None = not found
     heads = [norm_name(c) for c in df.columns]
     agent_keys = set(agents_df["key"])
@@ -1229,12 +1232,18 @@ def guess_topup_cols(df, agents_df, first_choice):
         score = (word, float(num.abs().median()))
         if best is None or score > best:
             amount, best, sure = i, score, word > 0
+    if df.shape[1] > amount_choice and amount_choice != office:
+        vals = to_amount(df.iloc[:, amount_choice].dropna())
+        if len(vals) and vals.notna().mean() >= 0.5 and (vals.abs() >= 1e9).mean() < 0.5:
+            amount, sure = amount_choice, True
+            if date == amount_choice:
+                date = None
     return office, amount, date, sure
 
 
-def topup_columns(df, label, agents_df, first_choice):
+def topup_columns(df, label, agents_df, usual):
     # guessed columns, with boxes to correct them. returns (office, amount, date) positions
-    office, amount, date, sure = guess_topup_cols(df, agents_df, first_choice)
+    office, amount, date, sure = guess_topup_cols(df, agents_df, usual)
     problem = amount is None or not sure or date is None or office is None
     opts = [None] + list(range(df.shape[1]))
     sig = label + str(abs(hash("|".join(str(c) for c in df.columns))) % 10**8)
@@ -1383,7 +1392,7 @@ def topup_compare(rec_p, off_p, agents_df):
     # returns (one row per office, the single amounts that have no match in the offices that differ)
     names = dict(zip(agents_df["key"], agents_df[T["office_name"]]))
     reps = dict(zip(agents_df["key"], agents_df[T["rep"]]))
-    # matching is ONLY by the office number: column L of the company file against column A of the offices file
+    # matching is ONLY by the office number: the number column of the company file against the one of the offices file
     a, b = rec_p.dropna(subset=["num"]), off_p.dropna(subset=["num"])
     a, b = full_amounts(a, b)
     ga, gb = a.groupby("num")["amount"], b.groupby("num")["amount"]
@@ -1435,7 +1444,9 @@ def compare_page(ctx):
     if rec is None or off is None or ctx.get("rec") is None or ctx.get("off") is None:
         st.info("ارفع بالتبويب الأول ملف الوكلاء و" + TBB_REC + " و" + TBB_OFF + " حتى تطلع المقارنة")
         return
-    st.caption("المطابقة برقم المكتب فقط: عمود الرقم بملف الشركة مع عمود الرقم بملف المكاتب")
+    st.caption("المطابقة برقم المكتب فقط. " + " | ".join(
+        nm + ": الرقم من عمود " + letter_of(c[0]) + " والمبلغ من عمود " + letter_of(c[1])
+        for nm, c in ctx["cols"].items() if c[0] is not None and c[1] is not None))
     scope = st.radio("المقارنة على", ["الملفين كاملين", "الفترة المختارة بس"], horizontal=True, key="cmp_scope")
     if scope == "الفترة المختارة بس":
         rec, off = ctx["rec"], ctx["off"]
@@ -1586,7 +1597,7 @@ def commission_page(ctx):
 
 def main_page():
     # returns what the tab "عمولات" needs
-    ctx = {"rec": None, "off": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
+    ctx = {"rec": None, "off": None, "cols": {}, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
     st.title(T["title"])
 
     c1, c2 = st.columns(2)
@@ -1675,12 +1686,14 @@ def main_page():
             rec_rows = off_rows = None
             rec_dated = off_dated = False
             if tbb_rec is not None:
-                cols = topup_columns(tbb_rec, TBB_REC, agents_df, REC_OFFICE_COL)
+                cols = topup_columns(tbb_rec, TBB_REC, agents_df, REC_COLS)
+                ctx["cols"][TBB_REC] = cols
                 rec_dated = cols[2] is not None
                 if cols[1] is not None:
                     rec_rows = topup_rows(tbb_rec, cols, agents_df, TBB_REC)
             if tbb_off is not None:
-                cols = topup_columns(tbb_off, TBB_OFF, agents_df, OFF_OFFICE_COL)
+                cols = topup_columns(tbb_off, TBB_OFF, agents_df, OFF_COLS)
+                ctx["cols"][TBB_OFF] = cols
                 off_dated = cols[2] is not None
                 if cols[0] is not None and cols[1] is not None:
                     off_rows = topup_rows(tbb_off, cols, agents_df, TBB_OFF)
