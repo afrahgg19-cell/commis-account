@@ -1838,7 +1838,7 @@ def account_rows(rows, heads, where, paid_cols, paid_k, agents_df):
             amount = num(vals, "recv")
             amount *= 1000 if abs(amount) < THOUSANDS_LIMIT else 1   # 7000 is written for 7,000,000
             paid = sum(num(vals, i) for i in paid_cols) * (1000 if paid_k else 1)
-            out.append([r, None, key or "", name, "", 0, 0, 0, 0, 0, 0, 0, "", "", "", paid, amount])
+            out.append([r, None, key or "", name, "", 0, 0, 0, 0, 0, 0, 0, "", "", "", paid, amount, 0.0])
             why = [] if amount else ["شراء بدون مبلغ بعمود التبب المستلم"]
             if any(num(vals, k) for k in ("red", "use", "net", "month", "router", "mifi", "blank")):
                 why.append("سطر شراء بيه خطوط أو أجهزة وما انحسبت")
@@ -1848,6 +1848,10 @@ def account_rows(rows, heads, where, paid_cols, paid_k, agents_df):
         who = first.setdefault(name_key(who), who) or REP_NONE
         red, use, net = num(vals, "red"), num(vals, "use"), num(vals, "net")
         total = num(vals, "all")
+        whole = total
+        if not whole and mults:
+            whole = red * mults["red"] + use * mults["use"] + net * mults.get("net", 0)
+        whole *= 1000 if abs(whole) < THOUSANDS_LIMIT else 1   # 7000 is written for 7,000,000
         note = txt(where.get("note"))
         nk = name_key(note)
         why = ""
@@ -1875,11 +1879,11 @@ def account_rows(rows, heads, where, paid_cols, paid_k, agents_df):
                 pr, pu, pn = got.get("red", ""), got.get("use", ""), got.get("net", "")
         paid = sum(num(vals, i) for i in paid_cols) * (1000 if paid_k else 1)
         out.append([r, who, key or "", name, note, red, use, net, num(vals, "month"), num(vals, "router"),
-                    num(vals, "mifi"), num(vals, "blank"), pr if red else "", pu if use else "", pn if net else "", paid, 0.0])
+                    num(vals, "mifi"), num(vals, "blank"), pr if red else "", pu if use else "", pn if net else "", paid, 0.0, whole])
         if why:
             check.append([r, name, who, note, why])
     cols = ["سطر", "المندوب", T["office_no"], T["office_name"], "الملاحظة", "ريد", "يوز", "نت", P_MONTH, P_ROUTER,
-            P_MIFI, P_BLANK, "_r", "_u", "_n", "المسدد", BUY]
+            P_MIFI, P_BLANK, "_r", "_u", "_n", "المسدد", BUY, "_all"]
     # a purchase belongs to the rep of the same office: from its other rows, then from the agents file
     rep_of = {}
     for row in out:
@@ -1960,6 +1964,24 @@ def excel_text(x):
     return "'" + x if x.startswith("=") else x
 
 
+def save_with_results(wb, results):
+    # saves the workbook and writes the ready result next to every formula (results = {cell: value} per sheet)
+    raw, out = BytesIO(), BytesIO()
+    wb.save(raw)
+    files = {"xl/worksheets/sheet" + str(i + 1) + ".xml": v for i, v in enumerate(results)}
+    with zipfile.ZipFile(raw) as zi, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zo:
+        for item in zi.namelist():
+            data = zi.read(item)
+            if item in files:
+                vals = files[item]
+                data = re.sub(
+                    r'(<c r="([A-Z]+\d+)"[^>]*><f>[^<]*</f>)(?:<v\s*/>|<v></v>)',
+                    lambda m: m.group(1) + "<v>" + repr(float(vals.get(m.group(2), 0))) + "</v>",
+                    data.decode("utf-8")).encode("utf-8")
+            zo.writestr(item, data)
+    return out.getvalue()
+
+
 @st.cache_data(show_spinner=False, max_entries=8)
 def accounts_excel(table, reps, prices):
     # Excel with live formulas. "الأسعار": general prices. "المكاتب": one table with everything,
@@ -2034,21 +2056,7 @@ def accounts_excel(table, reps, prices):
             ws.column_dimensions[L(i)].width = 32 if ws is ws_p and i == 1 else 20
         ws.freeze_panes = "B2"
     wb.calculation.fullCalcOnLoad = True
-    raw = BytesIO()
-    wb.save(raw)
-    out = BytesIO()
-    files = {"xl/worksheets/sheet1.xml": val_r, "xl/worksheets/sheet2.xml": val_a}
-    with zipfile.ZipFile(raw) as zi, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zo:
-        for item in zi.namelist():
-            data = zi.read(item)
-            if item in files:
-                vals = files[item]
-                data = re.sub(
-                    r'(<c r="([A-Z]+\d+)"[^>]*><f>[^<]*</f>)(?:<v\s*/>|<v></v>)',
-                    lambda m: m.group(1) + "<v>" + repr(float(vals.get(m.group(2), 0))) + "</v>",
-                    data.decode("utf-8")).encode("utf-8")
-            zo.writestr(item, data)
-    return out.getvalue()
+    return save_with_results(wb, [val_r, val_a])
 
 
 def excel_button(label, data, file_name, key, big=False):
@@ -2071,10 +2079,10 @@ def item_prices():
     return st.session_state["item_own"]
 
 
-def take_item_edits():
+def take_item_edits(slot="item_shown"):
     # reads what was typed in the big table before anything is calculated
     own = item_prices()
-    key_now, ids = st.session_state.get("item_shown", ("", []))
+    key_now, ids = st.session_state.get(slot, ("", []))
     edits = (st.session_state.get(key_now) or {}).get("edited_rows", {}) if key_now else {}
     changed = False
     for pos, vals in edits.items():
@@ -2185,6 +2193,156 @@ def money_page(ctx):
                    column_config={PRICE: st.column_config.NumberColumn(min_value=0, step=250, format="%d")})
     if xlsx is not None:
         excel_button("⬇️ تنزيل الإكسل", xlsx, "reps_accounts.xlsx", "dl_money_end", True)
+
+
+# ===== tab "حساب المستثمر" =====
+# every line (red, use, net) at 2,000 + the whole top-up of the office (column "التبب الكلي") in money.
+# "بدون تبب": the lines only. "بدون b": zero for now
+INV_LINE = 2000
+INV_LINES, INV_TOP, INV_SUM = "مبلغ الخطوط", "التبب الكلي", "الحساب"
+try:
+    INV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "investor_price.json")
+except NameError:
+    INV_FILE = "investor_price.json"
+
+
+def investor_table(acc, line_price, own):
+    rows, seen = [], {}
+    for r in acc.to_dict("records"):
+        n = r["ريد"] + r["يوز"] + r["نت"]
+        kinds = {r["_r"], r["_u"], r["_n"]} - {""}
+        if r[BUY] or not (n or (r["_all"] and not kinds)):
+            continue
+        no_b, free = P_NOB in kinds, bool(kinds & {P_FREE, P_FREE_NET})
+        base = "inv|" + (r[T["office_no"]] or name_key(r[T["office_name"]]))
+        seen[base] = seen.get(base, 0) + 1
+        key = base + "|" + str(seen[base])
+        general = 0.0 if no_b else float(line_price)
+        price = float(own.get(key, general))
+        top = 0.0 if no_b or free else r["_all"]
+        rows.append([key, general, no_b, r["المندوب"], r[T["office_no"]], r[T["office_name"]], r["الملاحظة"], r["ريد"],
+                     r["يوز"], r["نت"], n, price, n * price, top, n * price + top])
+    return pd.DataFrame(rows, columns=["_id", "_g", "_b", "المندوب", T["office_no"], T["office_name"], "الملاحظة", "ريد",
+                                       "يوز", "نت", "عدد الخطوط", PRICE, INV_LINES, INV_TOP, INV_SUM])
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def investor_excel(table, line_price):
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter as L
+    wb = openpyxl.Workbook()
+    ws, wp = wb.active, wb.create_sheet("السعر")
+    ws.title = "حساب المستثمر"
+    wp.append(["الصنف", "السعر"])
+    wp.append(["سعر الخط", line_price])
+    heads = list(table.columns[3:])
+    col = {h: L(i + 1) for i, h in enumerate(heads)}
+    ws.append(heads)
+    ready = {}
+    for n, row in enumerate(table.to_dict("records"), start=2):
+        n_ = str(n)
+        ws.append([excel_text(row[h]) for h in heads])
+        put = {"عدد الخطوط": "=" + col["ريد"] + n_ + "+" + col["يوز"] + n_ + "+" + col["نت"] + n_,
+               INV_LINES: "=" + col["عدد الخطوط"] + n_ + "*" + col[PRICE] + n_,
+               INV_SUM: "=" + col[INV_LINES] + n_ + "+" + col[INV_TOP] + n_}
+        if not row["_b"] and row[PRICE] == row["_g"]:
+            put[PRICE] = "='السعر'!$B$2"
+        for h, f in put.items():
+            ws[col[h] + n_] = f
+            ready[col[h] + n_] = row[h]
+    end = len(table) + 2
+    ws["A" + str(end)] = "المجموع"
+    for h in ("ريد", "يوز", "نت", "عدد الخطوط", INV_LINES, INV_TOP, INV_SUM):
+        ws[col[h] + str(end)] = "=SUM(" + col[h] + "2:" + col[h] + str(end - 1) + ")"
+        ready[col[h] + str(end)] = table[h].sum()
+    thin = Side(style="thin", color="000000")
+    for w in (ws, wp):
+        w.sheet_view.rightToLeft = True
+        for line in w.iter_rows(min_row=1, max_row=w.max_row, max_col=w.max_column):
+            for c in line:
+                top = c.row == 1
+                c.font = Font(size=FONT_SIZE, bold=top or (w is ws and c.row == end))
+                c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                c.border = Border(left=thin, right=thin, top=thin, bottom=thin)
+                change = not top and ((w is wp and c.column == 2) or (w is ws and c.row < end and c.column_letter == col[PRICE]))
+                color = YELLOW if c.column == 1 or change else GRAY_HEADER if top else GRAY_BODY
+                c.fill = PatternFill("solid", start_color=color, end_color=color)
+                if not top:
+                    c.number_format = "#,##0"
+        for i in range(1, w.max_column + 1):
+            w.column_dimensions[L(i)].width = 20
+        w.freeze_panes = "B2"
+    ws.auto_filter.ref = "A1:" + L(len(heads)) + str(end - 1)
+    wb.calculation.fullCalcOnLoad = True
+    return save_with_results(wb, [ready])
+
+
+def investor_page(ctx):
+    st.title("حساب المستثمر")
+    top_box = st.container()
+    raw = ctx["off_raw"]
+    if raw is None or ctx["agents"] is None:
+        st.info("ارفع بالتبويب الأول ملف الوكلاء و" + TBB_OFF + " حتى يطلع الحساب")
+        return
+    if detect_kind(raw) != "xlsx":
+        st.error("احفظ ملف المكاتب بصيغة xlsx")
+        return
+    rows, heads, where = read_accounts(raw, PICKED.get(TBB_OFF))
+    need = {"red": "ريد", "use": "يوز", "net": "نت", "note": "ملاحظات", "all": "التبب الكلي"}
+    miss = [v for k, v in need.items() if k not in where]
+    if miss:
+        st.error("ما لقيت هذي الأعمدة بملف المكاتب: " + " ، ".join(miss))
+        return
+    if "inv_start" not in st.session_state:
+        try:
+            with open(INV_FILE, "r", encoding="utf-8") as f:
+                st.session_state["inv_start"] = int(json.load(f))
+        except Exception:
+            st.session_state["inv_start"] = INV_LINE
+    line_price = st.number_input("سعر الخط (ريد ويوز ونت)", min_value=0, step=250, value=st.session_state["inv_start"],
+                                 key="inv_price")
+    if line_price != st.session_state["inv_start"]:
+        try:
+            with open(INV_FILE, "w", encoding="utf-8") as f:
+                json.dump(int(line_price), f)
+        except OSError:
+            pass
+    acc, _, _ = account_rows(rows, heads, where, [], False, ctx["agents"])
+    table = investor_table(acc, line_price, take_item_edits("inv_shown"))
+    if len(table) == 0:
+        st.info("ماكو خطوط بهذا الشيت")
+        return
+    m = st.columns(4)
+    m[0].metric("عدد الخطوط", "{:,.0f}".format(table["عدد الخطوط"].sum()))
+    m[1].metric(INV_LINES, "{:,.0f}".format(table[INV_LINES].sum()))
+    m[2].metric(INV_TOP, "{:,.0f}".format(table[INV_TOP].sum()))
+    m[3].metric("حساب المستثمر", "{:,.0f}".format(table[INV_SUM].sum()))
+    odd = table[(table[INV_TOP] == 0) & ~table["_b"] & ~table["الملاحظة"].map(lambda x: "بدون" in name_key(x))]
+    blank = table[table["الملاحظة"].map(lambda x: "تبب" not in name_key(x)) & ~table["_b"]]
+    if len(odd):
+        st.warning("مكتوب مع تبب والتبب الكلي فارغ أو صفر (انحسبت الخطوط بس): " + " ، ".join(odd[T["office_name"]].head(15)))
+    if len(blank):
+        st.warning("مكاتب بدون ملاحظة واضحة، انحسب تببها عادي: " + " ، ".join(blank[T["office_name"]].head(15)))
+    xlsx = None
+    with top_box:
+        try:
+            xlsx = investor_excel(table, line_price)
+            excel_button("⬇️ تنزيل حساب المستثمر", xlsx, "investor_account.xlsx", "dl_inv", True)
+        except Exception:
+            st.error("ما كدرت أسوي ملف الإكسل، صور هذا الخطأ")
+            st.code(traceback.format_exc())
+    st.caption("غير السعر لأي مكتب من خانة السعر. إذا مسحته يرجع للسعر العام")
+    key = "inv_edit_" + hashlib.md5("~".join(table["_id"]).encode("utf-8")).hexdigest()[:10]
+    st.session_state["inv_shown"] = (key, list(zip(table["_id"], table["_g"])))
+    view = table.drop(columns=["_id", "_g", "_b"])
+    for c in ("ريد", "يوز", "نت", "عدد الخطوط", INV_LINES, INV_TOP, INV_SUM):
+        view[c] = view[c].map(lambda v: "{:,.0f}".format(v))
+    st.data_editor(view, hide_index=True, key=key, disabled=[c for c in view.columns if c != PRICE],
+                   height=min(35 * (len(view) + 1) + 3, 800),
+                   column_config={PRICE: st.column_config.NumberColumn(min_value=0, step=250, format="%d")})
+    if xlsx is not None:
+        excel_button("⬇️ تنزيل حساب المستثمر", xlsx, "investor_account.xlsx", "dl_inv_end", True)
 
 
 # ===== tab "حسابات المندوبين": top-up =====
@@ -2562,10 +2720,12 @@ def main_page():
     return ctx
 
 
-tab_main, tab_cmp, tab_rep = st.tabs(["التقرير الرئيسي", "المقارنة", "حسابات المندوبين"])
+tab_main, tab_cmp, tab_rep, tab_inv = st.tabs(["التقرير الرئيسي", "المقارنة", "حسابات المندوبين", "حساب المستثمر"])
 with tab_main:
     page_data = main_page()
 with tab_cmp:
     compare_page(page_data)
 with tab_rep:
     rep_page(page_data)
+with tab_inv:
+    investor_page(page_data)
