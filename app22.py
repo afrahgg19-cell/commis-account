@@ -1124,6 +1124,10 @@ BAD_STATUS = r"^(?:fail|reject|cancel|revers|declin|فشل|فاشل|مرفوض|�
 
 def to_amount(col):
     txt = col.astype(str).str.replace(r"(?i)iqd|د\.ع|دينار|[,\s]", "", regex=True)
+    txt = txt.map(lambda t: str(t).translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789", "٬،")))
+    # 7.500.000 or 7.500 written with dots between the thousands
+    dots = txt.str.match(r"^-?\d{1,3}(?:\.\d{3})+$")
+    txt = txt.where(~dots, txt.str.replace(".", "", regex=False))
     return pd.to_numeric(txt, errors="coerce")
 
 
@@ -1326,12 +1330,62 @@ ST_OK, ST_LESS, ST_MORE = "مطابق", "ناقص بملف المكاتب", "ز�
 ST_ONLY_REC, ST_ONLY_OFF = "موجود بالشركة بس", "موجود بالمكاتب بس"
 
 
+def same_amount(x, y):
+    # 7500 and 7,500,000 are the same amount (zeros left out), whichever file has the short one
+    lo, hi = sorted((abs(x), abs(y)))
+    if lo == 0 or x * y < 0:
+        return x == y
+    return any(abs(lo * k - hi) < 0.01 for k in (1, 1000, 1000000))
+
+
+def full_amounts(a, b):
+    # writes the short amounts of both files in full, so the totals can be compared.
+    # 1) an amount that has its pair in the other file (same office) takes the full value of the pair
+    # 2) the others: x1000 if most of the pairs of that file were written short
+    va, vb = a["amount"].astype(float).tolist(), b["amount"].astype(float).tolist()
+    pos_a, pos_b = {}, {}
+    for pos, nums in ((pos_a, a["num"]), (pos_b, b["num"])):
+        for i, n in enumerate(nums):
+            pos.setdefault(n, []).append(i)
+    short = [0, 0]
+    plain = 0
+    done_a, done_b = set(), set()
+    for n in pos_a:
+        free = list(pos_b.get(n, []))
+        for exact in (True, False):
+            for i in pos_a[n]:
+                if i in done_a:
+                    continue
+                for j in free:
+                    x, y = va[i], vb[j]
+                    if abs(x - y) < 0.01 if exact else same_amount(x, y):
+                        if exact:
+                            plain += 1
+                        elif abs(x) < abs(y):
+                            va[i] = y
+                            short[0] += 1
+                        else:
+                            vb[j] = x
+                            short[1] += 1
+                        done_a.add(i)
+                        done_b.add(j)
+                        free.remove(j)
+                        break
+    for vals, done, n_short in ((va, done_a, short[0]), (vb, done_b, short[1])):
+        if n_short > plain:
+            for i, v in enumerate(vals):
+                if i not in done and abs(v) < THOUSANDS_LIMIT:
+                    vals[i] = v * 1000
+    return a.assign(amount=va), b.assign(amount=vb)
+
+
 def topup_compare(rec_p, off_p, agents_df):
     # returns (one row per office, the single amounts that have no match in the offices that differ)
     names = dict(zip(agents_df["key"], agents_df[T["office_name"]]))
     reps = dict(zip(agents_df["key"], agents_df[T["rep"]]))
     # matching is ONLY by the office number: column L of the company file against column A of the offices file
     a, b = rec_p.dropna(subset=["num"]), off_p.dropna(subset=["num"])
+    a, b = full_amounts(a, b)
     ga, gb = a.groupby("num")["amount"], b.groupby("num")["amount"]
     t = pd.DataFrame({"a": ga.sum(), "b": gb.sum(), "na": ga.size(), "nb": gb.size()}).fillna(0)
     diff = (t["a"] - t["b"]).round(2)
