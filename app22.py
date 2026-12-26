@@ -1873,10 +1873,6 @@ def account_rows(rows, heads, where, paid_cols, paid_k):
 
 
 LINE, NET = "ريد ويوز", "نت"
-try:
-    NUM_FMT = "localized" if tuple(int(x) for x in st.__version__.split(".")[:2]) >= (1, 45) else "%d"   # 3,700,000
-except ValueError:
-    NUM_FMT = "%d"
 ITEMS = (P_MONTH, P_ROUTER, P_MIFI, P_BLANK)
 KINDS = (LINE, NET) + ITEMS
 ITEM, COUNT, PRICE, AMOUNT = "الصنف", "العدد", "السعر", "المبلغ"
@@ -2028,10 +2024,11 @@ def accounts_excel(table, reps, prices):
     return out.getvalue()
 
 
-def excel_button(label, data, file_name, key):
+def excel_button(label, data, file_name, key, big=False):
     # the page is not run again by the click, so the file is still there when the browser asks for it
+    kind = "primary" if big else "secondary"
     try:
-        st.download_button(label, data=data, file_name=file_name, mime=XLSX_MIME, key=key, on_click="ignore")
+        st.download_button(label, data=data, file_name=file_name, mime=XLSX_MIME, key=key, type=kind, on_click="ignore")
     except Exception:   # older streamlit
         st.download_button(label, data=data, file_name=file_name, mime=XLSX_MIME, key=key)
 
@@ -2071,6 +2068,7 @@ def take_item_edits():
 
 
 def money_page(ctx):
+    top_box = st.container()   # the download button is the first thing on the page
     raw, sheet = ctx["off_raw"], PICKED.get(TBB_OFF)
     if raw is None:
         st.info("ارفع بالتبويب الأول " + TBB_OFF + " حتى تطلع الحسابات")
@@ -2096,7 +2094,7 @@ def money_page(ctx):
     edited = st.data_editor(
         pd.DataFrame({"الصنف": list(start), "السعر": [float(v) for v in start.values()]}),
         hide_index=True, disabled=["الصنف"], key="rep_prices_edit",
-        column_config={"السعر": st.column_config.NumberColumn(min_value=0, step=250, format=NUM_FMT)})
+        column_config={"السعر": st.column_config.NumberColumn(min_value=0, step=250, format="%d")})
     prices = {k: 0.0 if pd.isna(v) else float(v) for k, v in zip(edited["الصنف"], edited["السعر"])}
     if prices != {k: load_rep_prices().get(k, float(v)) for k, v in DEFAULT_PRICES.items()}:
         try:
@@ -2129,17 +2127,19 @@ def money_page(ctx):
     m[0].metric("المبلغ الكلي", "{:,.0f}".format(reps["المجموع"].sum()))
     m[1].metric("المسدد", "{:,.0f}".format(reps["المسدد"].sum()))
     m[2].metric("الباقي", "{:,.0f}".format(reps["الباقي"].sum()))
-    try:
-        excel_button("تحميل حسابات المندوبين (إكسل)", accounts_excel(table, reps, prices),
-                     "reps_accounts.xlsx", "dl_money")
-    except Exception:
-        st.error("ما كدرت أسوي ملف الإكسل، صور هذا الخطأ")
-        st.code(traceback.format_exc())
+    xlsx = None
+    with top_box:
+        try:
+            xlsx = accounts_excel(table, reps, prices)
+            excel_button("⬇️ تنزيل الإكسل", xlsx, "reps_accounts.xlsx", "dl_money", True)
+        except Exception:
+            st.error("ما كدرت أسوي ملف الإكسل، صور هذا الخطأ")
+            st.code(traceback.format_exc())
     if left:
         st.caption("سطور شراء وشوب ما محسوبة: " + str(left))
     if len(check):
         st.warning("سطور لازم تراجعها (" + str(len(check)) + "). الخط اللي ما عرفت سعره محسوب صفر")
-        st.dataframe(check, hide_index=True)
+        st.dataframe(check.astype(str), hide_index=True)
     show_table(reps, commas=True)
 
     st.subheader("كل المكاتب")
@@ -2149,11 +2149,13 @@ def money_page(ctx):
     key = "item_edit_" + hashlib.md5("~".join(shown["_id"]).encode("utf-8")).hexdigest()[:10]
     st.session_state["item_shown"] = (key, list(zip(shown["_id"], shown["_g"])))
     view = shown.drop(columns=["_id", "_k", "_g"])
-    money_col = st.column_config.NumberColumn(format=NUM_FMT)
+    for c in (COUNT, AMOUNT, "المسدد"):
+        view[c] = view[c].map(lambda v: "{:,.0f}".format(v))   # text: English digits with commas
     st.data_editor(view, hide_index=True, key=key, disabled=[c for c in view.columns if c != PRICE],
                    height=min(35 * (len(view) + 1) + 3, 800),
-                   column_config={PRICE: st.column_config.NumberColumn(min_value=0, step=250, format=NUM_FMT),
-                                  COUNT: money_col, AMOUNT: money_col, "المسدد": money_col})
+                   column_config={PRICE: st.column_config.NumberColumn(min_value=0, step=250, format="%d")})
+    if xlsx is not None:
+        excel_button("⬇️ تنزيل الإكسل", xlsx, "reps_accounts.xlsx", "dl_money_end", True)
 
 
 # ===== tab "حسابات المندوبين": top-up =====
