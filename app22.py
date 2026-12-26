@@ -790,11 +790,12 @@ def compute(agents, dist, bnd=None, live=None, period=None):
             # red line with any non-red bundle -> separate field "red line did use";
             # use line with any non-use bundle -> separate field "use line did red".
             # these rows are taken out of the normal bundle columns and counted per office
-            BUNDLE_ROWS["rows"] = b[["key", "label"]].copy()   # every bundle with its real name, for the commissions
             b["lfam"] = b["sub"].map(line_family_of)
             b["bfam"] = [bundle_family_of(lb, nm) for lb, nm in zip(b["label"], b["name"])]
             bad_ru = (b["lfam"] == "red") & (b["bfam"] != "red")
             bad_ur = (b["lfam"] == "use") & (b["bfam"] != "use")
+            # every bundle with its real name, for the commissions and the fines
+            BUNDLE_ROWS["rows"] = b[["key", "label", "lfam", "bfam"]].copy()
             b_typed = int(b["lfam"].notna().sum())
             b_drop_ru = int(bad_ru.sum())
             b_drop_ur = int(bad_ur.sum())
@@ -2274,7 +2275,7 @@ def investor_excel(table, line_price, settle=None):
         for n, row in enumerate(det.to_dict("records"), start=2):
             wd.append([excel_text(row[h]) for h in d_heads])
             ref = where.get((row["نوع الخط"], row["الصنف"]))
-            if ref:
+            if ref and row[COMM_ONE] == (rates[row["نوع الخط"]].get(row["الصنف"]) or 0):
                 wd["G" + str(n)] = "=" + ref
                 d_ready["G" + str(n)] = row[COMM_ONE]
             wd["H" + str(n)] = "=F" + str(n) + "*G" + str(n)
@@ -2302,7 +2303,7 @@ def investor_excel(table, line_price, settle=None):
                 o_ready[oc[h] + n_] = row[h]
         o_end = len(out) + 2
         wo["A" + str(o_end)] = "المجموع"
-        for h in ("عدد الخطوط", INV_TOP, "حساب المستثمر", "عدد الباقات", "العمولات", "الصافي"):
+        for h in ("عدد الخطوط", INV_TOP, "حساب المستثمر", "عدد الباقات", "العمولات", "الصافي", FINE_N):
             wo[oc[h] + str(o_end)] = "=SUM(" + oc[h] + "2:" + oc[h] + str(o_end - 1) + ")"
             o_ready[oc[h] + str(o_end)] = out[h].sum()
         wo.auto_filter.ref = "A1:" + L(len(o_heads)) + str(o_end - 1)
@@ -2324,7 +2325,7 @@ def investor_excel(table, line_price, settle=None):
                 if not top:
                     c.number_format = "#,##0"
         for i in range(1, w.max_column + 1):
-            w.column_dimensions[L(i)].width = 20
+            w.column_dimensions[L(i)].width = 38 if w.cell(1, i).value == FINE_WHY else 20
         w.freeze_panes = "B2"
     ws.auto_filter.ref = "A1:" + L(len(heads)) + str(end - 1)
     wb.calculation.fullCalcOnLoad = True
@@ -2348,6 +2349,22 @@ DEFAULT_RATES = {
     K_FREE: {"15": 9500, "25": 12000, "30": 14000},
     K_NOB: {"15": 7500, "25": 10000, "30": 12000},
 }
+for _k in KIND_COLS:   # these two are the same for every kind of line
+    DEFAULT_RATES.setdefault(_k, {}).update({"بلا حدود": 1000, "40": 4000})
+CAT_FREE = "بلا حدود"   # its commission goes only to the offices chosen on the page
+FINE, FINE_WHY, FINE_N = "الغرامة", "سبب الغرامة", "عدد الغرامات"
+FINE_KINDS = (k_top(15), k_top(10))   # bundles 5 and 10 are a fine only on these lines
+
+
+def fine_reasons(rows, kinds):
+    # {reason: True / False per bundle}
+    small = rows["label"].map(lambda x: (re.search(r"^(?:باقه )?(?:ريد|يوز)(?: ام)? (5|10)$", name_key(x)) or [None, ""])[1])
+    given = rows["key"].map(kinds).isin(FINE_KINDS)
+    red, use = rows["lfam"] == "red", rows["lfam"] == "use"
+    to_red, to_use = rows["bfam"] == "red", rows["bfam"] == "use"
+    return {"باقة 5": given & (small == "5"), "باقة 10": given & (small == "10"),
+            "ريد مسوي يوز": red & to_use, "يوز مسوي ريد": use & to_red,
+            "ريد مسوي نت": red & ~to_red & ~to_use, "يوز مسوي نت": use & ~to_red & ~to_use}
 try:
     RATES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "commission_rates.json")
 except NameError:
@@ -2397,7 +2414,7 @@ def office_kinds(acc):
     return ({k: max(v, key=v.get) for k, v in count.items()}, {k for k, v in count.items() if len(v) > 1})
 
 
-def settlement(inv, acc, bundle_rows, rates, cats):
+def settlement(inv, acc, bundle_rows, rates, cats, free_offices=()):
     # returns (one row per office, one row per office and bundle, bundles of offices that are not in the file)
     kinds, mixed = office_kinds(acc)
     base = inv.assign(key=[a or name_key(b) for a, b in zip(inv[T["office_no"]], inv[T["office_name"]])])
@@ -2409,6 +2426,8 @@ def settlement(inv, acc, bundle_rows, rates, cats):
     for r in cnt[cnt["key"].isin(out.index)].to_dict("records"):
         kind, cat = kinds.get(r["key"], K_NONE), cats.get(r["label"], NO_CAT)
         rate = rates.get(kind, {}).get(cat)
+        if cat == CAT_FREE and r["key"] not in free_offices:
+            rate = 0.0   # not one of the chosen offices
         rows.append([r["key"], out.at[r["key"], T["office_name"]], kind, r["label"], cat, int(r["n"]),
                      float(rate or 0), r["n"] * float(rate or 0), cat != NO_CAT and rate is None])
     det = pd.DataFrame(rows, columns=["رقم المكتب", T["office_name"], "نوع الخط", "الباقة", "الصنف", "العدد",
@@ -2418,6 +2437,12 @@ def settlement(inv, acc, bundle_rows, rates, cats):
     out["عدد الباقات"] = d["العدد"].sum().reindex(out.index).fillna(0).astype(int)
     out["العمولات"] = d["العمولات"].sum().reindex(out.index).fillna(0.0).astype(float)
     out["الصافي"] = out[INV_SUM] - out["العمولات"]
+    why = fine_reasons(bundle_rows, kinds)
+    any_fine = pd.concat(why, axis=1).any(axis=1)   # one bundle is one fine, even with two reasons
+    out[FINE_N] = any_fine.groupby(bundle_rows["key"]).sum().reindex(out.index).fillna(0).astype(int)
+    per = {w: v.groupby(bundle_rows["key"]).sum() for w, v in why.items()}
+    out.insert(1, FINE, ["عنده غرامة" if n else "" for n in out[FINE_N]])
+    out.insert(2, FINE_WHY, [" ، ".join(w + ": " + str(int(c[k])) for w, c in per.items() if c.get(k, 0)) for k in out.index])
     out = out.reset_index().rename(columns={"key": "رقم المكتب", INV_SUM: "حساب المستثمر"})
     names = {k: out.loc[out["رقم المكتب"] == k, T["office_name"]].iloc[0] for k in mixed if (out["رقم المكتب"] == k).any()}
     return out, det, int(away["n"].sum()), away["key"].nunique(), names
@@ -2434,7 +2459,7 @@ def settle_part(ctx, inv, acc, box):
     if "rates_start" not in st.session_state:
         old = saved.get("rates")
         st.session_state["rates_start"] = pd.DataFrame(
-            {k: [(old if old is not None else DEFAULT_RATES).get(k, {}).get(c) for c in CATS] for k in KIND_COLS},
+            {k: [((old or {}).get(k) or {}).get(c, DEFAULT_RATES.get(k, {}).get(c)) for c in CATS] for k in KIND_COLS},
             dtype="float64").assign(**{"الباقة": CATS})[["الباقة"] + KIND_COLS]
     grid = st.data_editor(st.session_state["rates_start"], hide_index=True, disabled=["الباقة"], key="rates_edit",
                           column_config={k: st.column_config.NumberColumn(min_value=0, step=250, format="%d") for k in KIND_COLS})
@@ -2455,7 +2480,18 @@ def settle_part(ctx, inv, acc, box):
     cats = dict(zip(pick["الباقة"], pick["تنحسب"]))
     own_cats = dict(known)
     own_cats.update({k: v for k, v in cats.items() if v != bundle_cat(k) or k in known})
-    now = {"rates": rates, "cats": own_cats}
+    keys = [a or name_key(b) for a, b in zip(inv[T["office_no"]], inv[T["office_name"]])]
+    title = dict(zip(keys, inv[T["office_name"]]))
+    free_n = ctx["bundle_rows"][ctx["bundle_rows"]["label"].map(cats) == CAT_FREE]["key"].value_counts()
+    options = sorted(title, key=lambda k: -int(free_n.get(k, 0)))   # the ones that made it come first
+    if "free_start" not in st.session_state:
+        st.session_state["free_start"] = list(saved.get("free_offices", []))
+    free_offices = st.multiselect(
+        "المكاتب اللي تاخذ عمولة البلا حدود", options, default=[k for k in st.session_state["free_start"] if k in title],
+        key="free_offices", format_func=lambda k: title[k] + " (" + str(int(free_n.get(k, 0))) + " باقة)")
+    if not free_offices and free_n.reindex(options).fillna(0).sum():
+        st.info("ما محدد ولا مكتب، فعمولة البلا حدود صفر للكل")
+    now = {"rates": rates, "cats": own_cats, "free_offices": free_offices}
     if now != saved:
         try:
             with open(RATES_FILE, "w", encoding="utf-8") as f:
@@ -2463,7 +2499,7 @@ def settle_part(ctx, inv, acc, box):
         except OSError:
             pass
 
-    out, det, away_n, away_k, mixed = settlement(inv, acc, ctx["bundle_rows"], rates, cats)
+    out, det, away_n, away_k, mixed = settlement(inv, acc, ctx["bundle_rows"], rates, cats, set(free_offices))
     with box:
         st.subheader("المقاصة")
         names = {k: n + " - " + k if n != k else n for k, n in zip(out["رقم المكتب"], out[T["office_name"]])}
@@ -2476,6 +2512,8 @@ def settle_part(ctx, inv, acc, box):
             c.metric(nm, "{:,.0f}".format(one[col].sum()))
         if who != "كل المكاتب":
             st.caption("نوع الخط: " + one["نوع الخط"].iloc[0])
+            if one[FINE].iloc[0]:
+                st.error("⚠️ عنده غرامة (" + str(one[FINE_N].iloc[0]) + ") | " + one[FINE_WHY].iloc[0])
             mine = det[det["رقم المكتب"] == who][["الباقة", "الصنف", "العدد", COMM_ONE, "العمولات"]]
             if len(mine):
                 show_table(mine.reset_index(drop=True), commas=True)
