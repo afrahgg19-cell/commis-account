@@ -1363,6 +1363,9 @@ def topup_rows(df, cols, agents_df, label):
     buy_reps = set(agents_df["key"][agents_df[T["rep"]].map(lambda x: "شرا" in name_key(x)).astype(bool)])
     buy = buy | out["key"].isin(buy_reps)
     buy = buy | out["key"].isin({office_key(n) for n in SHOP_NUMBERS})
+    out["shop"] = out["key"].isin({office_key(n) for n in SHOP_NUMBERS})
+    for i in range(df.shape[1]):
+        out["shop"] = out["shop"] | df.iloc[:, i].map(lambda x: name_key(x) == "شوب").astype(bool)
     REMOVED[label] = out[buy & ~is_total & out["amount"].notna()].copy()
     out = out[~is_total & ~buy & out["amount"].notna()].copy()
     if office is not None and len(out) > 0:
@@ -1572,12 +1575,40 @@ def drop_purchases(rec, off):
     return rec, off, len(changed)
 
 
+def received_parts(before, after):
+    # the whole company file = offices + shop + purchases. returns [(name, amount, rows), ...]
+    # before / after = rows of the offices before and after drop_purchases
+    gone = REMOVED.get(TBB_REC)
+    shop_sum = shop_n = buy_sum = buy_n = 0
+    if gone is not None and len(gone):
+        shop_sum, shop_n = gone.loc[gone["shop"], "amount"].sum(), int(gone["shop"].sum())
+        buy_sum, buy_n = gone.loc[~gone["shop"], "amount"].sum(), int((~gone["shop"]).sum())
+    offices = float(after["amount"].sum())
+    moved = float(before["amount"].sum()) - offices   # purchases known only from the offices file
+    buy_sum += moved
+    buy_n += max(0, len(before) - len(after))
+    parts = [("استلام المكاتب", offices, len(after)), ("الشوب", float(shop_sum), shop_n)]
+    if abs(buy_sum) >= 0.01 or buy_n:
+        parts.append(("شراء", float(buy_sum), buy_n))
+    return [("التبب المستلم كامل", sum(x[1] for x in parts), sum(x[2] for x in parts))] + parts
+
+
+def show_parts(parts):
+    st.subheader(TBB_REC)
+    for box, (nm, v, n) in zip(st.columns(len(parts)), parts):
+        box.metric(nm, "{:,.0f}".format(v))
+        box.caption(str(n) + " حركة")
+
+
 def compare_page(ctx):
     st.title("المقارنة")
     rec, off = ctx.get("rec_all"), ctx.get("off_all")
     if rec is None or off is None or ctx.get("rec") is None or ctx.get("off") is None:
         st.info("ارفع بالتبويب الأول ملف الوكلاء و" + TBB_REC + " و" + TBB_OFF + " حتى تطلع المقارنة")
         return
+    if ctx["parts"]:
+        show_parts(ctx["parts"])
+        st.divider()
     st.caption("المطابقة برقم المكتب فقط. " + " | ".join(
         nm + ": الرقم من عمود " + letter_of(c[0]) + " والمبلغ من عمود " + letter_of(c[1])
         for nm, c in ctx["cols"].items() if c[0] is not None and c[1] is not None))
@@ -1746,7 +1777,7 @@ def commission_page(ctx):
 
 def main_page():
     # returns what the tab "عمولات" needs
-    ctx = {"rec": None, "off": None, "cols": {}, "both": 0, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
+    ctx = {"rec": None, "off": None, "cols": {}, "both": 0, "parts": None, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
     st.title(T["title"])
 
     c1, c2 = st.columns(2)
@@ -1866,8 +1897,13 @@ def main_page():
                     if (~small).any():
                         st.caption("مبالغ مكتوبة كاملة وما انضربت بألف: " + str(int((~small).sum())))
 
+            rec_before = rec_rows
             if rec_rows is not None and off_rows is not None:
                 rec_rows, off_rows, ctx["both"] = drop_purchases(rec_rows, off_rows)
+
+            if rec_rows is not None:
+                ctx["parts"] = received_parts(rec_before, rec_rows)
+                show_parts(ctx["parts"])
 
             date_sets = []
             if dist is not None:
@@ -1911,15 +1947,16 @@ def main_page():
                     if received is not None or sent is not None:
                         st.subheader(TBB_SUM + (" - " + period_name if period_name else ""))
                         items = []
+                        whole = [(nm, v) for nm, v, _ in ctx["parts"] or []]
                         if received is not None:
-                            items.append(("المستلم", received))
+                            items.append(("استلام المكاتب من الشركة", received))
                         if sent is not None:
                             items.append(("المحوّل للمكاتب", sent))
                         if received is not None and sent is not None:
                             items.append(("الباقي عندك", received - sent))
                         for box, (nm, v) in zip(st.columns(len(items)), items):
                             box.metric(nm, "{:,.0f}".format(v))
-                        sheets.append((TBB_SUM, pd.DataFrame(items, columns=["البند", "المبلغ"])))
+                        sheets.append((TBB_SUM, pd.DataFrame(whole + items, columns=["البند", "المبلغ"])))
 
                     for name, df in sheets:
                         if name == TBB_SUM:
