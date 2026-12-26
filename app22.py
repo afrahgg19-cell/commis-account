@@ -255,6 +255,46 @@ def last10(num):
     return None
 
 
+# an office can have two (or more) numbers in the same cell of the agents file: 0770.../0771...
+# all of them count for the same office, shown under the first one. filled from the agents file on every run
+OFFICE_ALIAS = {}
+
+
+def numbers_in(x):
+    # all the office numbers written in one cell
+    if pd.isna(x):
+        return []
+    t = str(x).translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+    long_ones = re.findall(r"\d{10,}", t)
+    if len(long_ones) == 1 and re.fullmatch(r"(?:07\d{9}){2,}", long_ones[0]):
+        long_ones = re.findall(r"07\d{9}", long_ones[0])   # written without anything between them
+    if len(long_ones) < 2:
+        parts = [q for q in re.split(r"[/\\,،;|&\n]|\s-\s|\sو\s?", t) if len(re.sub(r"\D", "", q)) >= 4]
+        long_ones = parts if len(parts) >= 2 else [t]
+    out = []
+    for n in long_ones:
+        k = last10(n)
+        if k and k not in out:
+            out.append(k)
+    return out
+
+
+def set_office_alias(col):
+    OFFICE_ALIAS.clear()
+    for x in col:
+        nums = numbers_in(x)
+        for n in nums:
+            OFFICE_ALIAS.setdefault(n, OFFICE_ALIAS.get(nums[0], nums[0]))
+
+
+def office_key(x):
+    nums = numbers_in(x)
+    for n in nums:
+        if n in OFFICE_ALIAS:
+            return OFFICE_ALIAS[n]
+    return nums[0] if nums else None
+
+
 def letter_of(i):
     if i < 26:
         return chr(65 + i)
@@ -286,10 +326,10 @@ def find_key_columns(agents, dist):
     # find the two columns that share the most office numbers
     a_sets = {}
     for i in range(min(agents.shape[1], 10)):
-        a_sets[i] = set(agents.iloc[:, i].apply(last10).dropna())
+        a_sets[i] = set(agents.iloc[:, i].apply(office_key).dropna())
     d_sets = {}
     for j in range(min(dist.shape[1], 12)):
-        d_sets[j] = set(dist.iloc[:, j].apply(last10).dropna())
+        d_sets[j] = set(dist.iloc[:, j].apply(office_key).dropna())
     best = (0, 1, 5)
     for i, a_set in a_sets.items():
         if len(a_set) == 0:
@@ -617,15 +657,15 @@ def compute(agents, dist, bnd=None, live=None, period=None):
         agents = pd.DataFrame({i: pd.Series(dtype=str) for i in range(3)})
     if not have_dist:
         dist = pd.DataFrame({i: pd.Series(dtype=str) for i in range(9)})
-    a_keys = agents.iloc[:, a_idx].apply(last10)
-    d_keys = dist.iloc[:, d_idx].apply(last10)
+    a_keys = agents.iloc[:, a_idx].apply(office_key)
+    d_keys = dist.iloc[:, d_idx].apply(office_key)
     if have_agents and have_dist and len(set(a_keys.dropna()) & set(d_keys.dropna())) == 0:
         n_best, bi, bj = find_key_columns(agents, dist)
         n_names = find_name_col(dist, NameMatcher(simple_agents(agents)))[1]
         if n_best > n_names:
             a_idx = bi
             d_idx = bj
-            a_keys = agents.iloc[:, a_idx].apply(last10)
+            a_keys = agents.iloc[:, a_idx].apply(office_key)
             st.warning(
                 T["key_detect"] + ": " + T["agents"] + " = " + letter_of(a_idx)
                 + " | " + T["dist"] + " = " + letter_of(d_idx)
@@ -665,7 +705,7 @@ def compute(agents, dist, bnd=None, live=None, period=None):
         "line": dist.iloc[:, 0].astype(str).str.strip(),
         "item": dist.iloc[:, 2].astype(str).str.strip().str.lower(),
         "status": dist.iloc[:, 4].astype(str).str.strip().str.lower(),
-        "key": dist.iloc[:, d_idx].apply(last10),
+        "key": dist.iloc[:, d_idx].apply(office_key),
         "date": read_dates(dist.iloc[:, 8]),
     })
 
@@ -685,7 +725,7 @@ def compute(agents, dist, bnd=None, live=None, period=None):
             else:
                 sub_vals = ""
             b = pd.DataFrame({
-                "key": bnd.iloc[:, BND_OFFICE_COL].apply(last10),
+                "key": bnd.iloc[:, BND_OFFICE_COL].apply(office_key),
                 "name": bnd.iloc[:, name_idx].map(norm_name),
                 "sub": sub_vals,
             })
@@ -1066,8 +1106,11 @@ def _render_table(df, commas=False):
 
 
 # ===== top-up (credit) files =====
-TBB_REC = "التبب المستلم"   # credit received from the company
-TBB_OFF = "تبب المكاتب"     # credit transferred to the offices
+TBB_REC = "التبب المستلم من الشركة"
+TBB_OFF = "التبب المستلم للمكاتب"
+REC_OFFICE_COL = 11   # company file: L = office number
+OFF_OFFICE_COL = 0    # offices file: A = office number
+THOUSANDS_LIMIT = 100000   # offices file: 7000 means 7,000,000. bigger written numbers are taken as they are
 TBB_SUM = "ملخص الرصيد"
 
 AMOUNT_WORDS = [("amount", 10), ("مبلغ", 10), ("value", 8), ("قيمة", 8), ("القيمه", 8), ("topup", 6), ("top up", 6),
@@ -1100,18 +1143,53 @@ def topup_dates(col):
     return out
 
 
-def guess_topup_cols(df, agents_df):
+def fix_header(df):
+    # some reports have a title above the real header row: find the header in the first rows
+    def hits(vals):
+        v = [norm_name(x) for x in vals]
+        return any(w in x for x in v for w, _ in AMOUNT_WORDS) + any(w in x for x in v for w in DATE_WORDS)
+
+    if hits(df.columns) == 2:
+        return df
+    for i in range(min(len(df), 15)):
+        row = df.iloc[i]
+        if hits(row) == 2 and row.notna().sum() >= 3:
+            out = df.iloc[i + 1:].reset_index(drop=True)
+            out.columns = ["Unnamed: " + str(j) if pd.isna(x) else str(x).strip() for j, x in enumerate(row)]
+            return out
+    return df
+
+
+def is_purchase(df, any_col):
+    # rows with "شراء" in the rep column: left out for now, they will be needed later.
+    # any_col = look in the other columns too when there is no rep column
+    cols = [i for i in range(df.shape[1])
+            if any(w in norm_name(df.columns[i]) for w in ("مندوب", "delegate")) or norm_name(df.columns[i]) == "rep"]
+    if cols:
+        pat = r"شرا"
+    else:
+        cols = list(range(df.shape[1])) if any_col else []
+        pat = r"^شرا[ءئ]*$"
+    bad = pd.Series(False, index=df.index)
+    for i in cols:
+        bad = bad | df.iloc[:, i].map(lambda x: re.search(pat, name_key(x)) is not None).astype(bool)
+    return bad
+
+
+def guess_topup_cols(df, agents_df, first_choice):
     # finds the office / amount / date columns. returns (office, amount, date, sure) ; None = not found
     heads = [norm_name(c) for c in df.columns]
     agent_keys = set(agents_df["key"])
     office, best = None, 0
     for i in range(df.shape[1]):
-        n = len(set(df.iloc[:, i].apply(last10).dropna()) & agent_keys)
+        n = len(set(df.iloc[:, i].apply(office_key).dropna()) & agent_keys)
         if n > best:
             office, best = i, n
     by_name, n_names = find_name_col(df, NameMatcher(agents_df))
     if n_names > best:
         office = by_name   # no office number in this file: use the office name
+    if df.shape[1] > first_choice and set(df.iloc[:, first_choice].apply(office_key).dropna()) & agent_keys:
+        office = first_choice   # the column the user said the numbers are in
     date, best = None, 0.0
     for i in range(df.shape[1]):
         vals = df.iloc[:, i].dropna()
@@ -1145,10 +1223,10 @@ def guess_topup_cols(df, agents_df):
     return office, amount, date, sure
 
 
-def topup_columns(df, label, agents_df, need_office):
+def topup_columns(df, label, agents_df, first_choice):
     # guessed columns, with boxes to correct them. returns (office, amount, date) positions
-    office, amount, date, sure = guess_topup_cols(df, agents_df)
-    problem = amount is None or not sure or date is None or (need_office and office is None)
+    office, amount, date, sure = guess_topup_cols(df, agents_df, first_choice)
+    problem = amount is None or not sure or date is None or office is None
     opts = [None] + list(range(df.shape[1]))
     sig = label + str(abs(hash("|".join(str(c) for c in df.columns))) % 10**8)
 
@@ -1171,7 +1249,7 @@ def topup_rows(df, cols, agents_df, label):
     for i in range(df.shape[1]):
         is_total = is_total | df.iloc[:, i].map(norm_name).isin(TOTAL_WORDS)
     out = pd.DataFrame({
-        "key": df.iloc[:, office].apply(last10) if office is not None else None,
+        "key": df.iloc[:, office].apply(office_key) if office is not None else None,
         "amount": to_amount(df.iloc[:, amount]),
         "date": topup_dates(df.iloc[:, date]) if date is not None else pd.NaT,
     }, index=df.index)
@@ -1179,7 +1257,14 @@ def topup_rows(df, cols, agents_df, label):
     for i in range(df.shape[1]):
         bad = bad | df.iloc[:, i].astype(str).str.strip().str.lower().str.contains(BAD_STATUS, regex=True)
     out["bad"] = bad
-    out = out[~is_total & out["amount"].notna()].copy()
+    buy = is_purchase(df, label == TBB_OFF)
+    # offices whose rep in the agents file is "شراء" are left out too
+    buy_reps = set(agents_df["key"][agents_df[T["rep"]].map(lambda x: "شرا" in name_key(x)).astype(bool)])
+    buy = buy | out["key"].isin(buy_reps)
+    n_buy = int((buy & ~is_total & out["amount"].notna()).sum())
+    if n_buy:
+        st.caption(label + ": صفوف مكتوب بيها شراء وما انحسبت: " + str(n_buy))
+    out = out[~is_total & ~buy & out["amount"].notna()].copy()
     if office is not None and len(out) > 0:
         col = df.iloc[:, office].loc[out.index]
         # is the chosen column numbers or names?
@@ -1223,11 +1308,106 @@ def topup_offices(rows, agents_df):
 def simple_agents(agents):
     # agents: A = office name, B = office number, C = rep
     df = pd.DataFrame({
-        "key": agents.iloc[:, 1].apply(last10),
+        "key": agents.iloc[:, 1].apply(office_key),
         T["office_name"]: agents.iloc[:, 0],
         T["rep"]: agents.iloc[:, 2] if agents.shape[1] > 2 else "",
     })
     return df.dropna(subset=["key"]).drop_duplicates("key")
+
+
+# ===== tab "المقارنة": company file against the offices file =====
+ST_OK, ST_LESS, ST_MORE = "مطابق", "ناقص بملف المكاتب", "زايد بملف المكاتب"
+ST_ONLY_REC, ST_ONLY_OFF = "موجود بالشركة بس", "موجود بالمكاتب بس"
+
+
+def topup_compare(rec_p, off_p, agents_df):
+    # returns (one row per office, the single amounts that have no match in the offices that differ)
+    names = dict(zip(agents_df["key"], agents_df[T["office_name"]]))
+    reps = dict(zip(agents_df["key"], agents_df[T["rep"]]))
+    a, b = rec_p.dropna(subset=["key"]), off_p.dropna(subset=["key"])
+    ga, gb = a.groupby("key")["amount"], b.groupby("key")["amount"]
+    t = pd.DataFrame({"a": ga.sum(), "b": gb.sum(), "na": ga.size(), "nb": gb.size()}).fillna(0)
+    diff = (t["a"] - t["b"]).round(2)
+
+    def state(k):
+        if t.at[k, "nb"] == 0:
+            return ST_ONLY_REC
+        if t.at[k, "na"] == 0:
+            return ST_ONLY_OFF
+        return ST_OK if diff[k] == 0 else (ST_LESS if diff[k] > 0 else ST_MORE)
+
+    keys = list(t.index)
+    out = pd.DataFrame({
+        T["office_name"]: [names.get(k, T["unmatched"]) for k in keys],
+        T["office_no"]: keys,
+        T["rep"]: ["" if pd.isna(reps.get(k, "")) else str(reps.get(k, "")) for k in keys],
+        "الحالة": [state(k) for k in keys],
+        "من الشركة": t["a"].round(2).values,
+        "بملف المكاتب": t["b"].round(2).values,
+        "الفرق": diff.values,
+        "عدد حركات الشركة": t["na"].astype(int).values,
+        "عدد حركات المكاتب": t["nb"].astype(int).values,
+    })
+    out = out.assign(_d=out["الفرق"].abs()).sort_values("_d", ascending=False, kind="stable").drop(columns="_d")
+
+    rows = []
+    for k in out.loc[out["الحالة"] != ST_OK, T["office_no"]]:
+        left = [(d, v) for d, v in zip(a.loc[a["key"] == k, "date"].dt.normalize(), a.loc[a["key"] == k, "amount"])]
+        right = [(d, v) for d, v in zip(b.loc[b["key"] == k, "date"].dt.normalize(), b.loc[b["key"] == k, "amount"])]
+        for same_day in (True, False):   # same amount on the same day first, then same amount on any day
+            for x in list(left):
+                for y in right:
+                    if abs(x[1] - y[1]) < 0.01 and (not same_day or x[0] == y[0]):
+                        left.remove(x)
+                        right.remove(y)
+                        break
+        for side, lst in (("بالشركة وما موجود بالمكاتب", left), ("بالمكاتب وما موجود بالشركة", right)):
+            for d, v in lst:
+                rows.append([names.get(k, T["unmatched"]), k, side, "" if pd.isna(d) else str(d.date()), v])
+    det = pd.DataFrame(rows, columns=[T["office_name"], T["office_no"], "المبلغ موجود", "التاريخ", "المبلغ"])
+    return out.reset_index(drop=True), det
+
+
+def compare_page(ctx):
+    st.title("المقارنة")
+    rec, off = ctx.get("rec"), ctx.get("off")
+    if rec is None or off is None:
+        st.info("ارفع بالتبويب الأول ملف الوكلاء و" + TBB_REC + " و" + TBB_OFF + " حتى تطلع المقارنة")
+        return
+    if ctx["period"]:
+        st.caption("الفترة: " + ctx["period"])
+    for label, df in ((TBB_REC, rec), (TBB_OFF, off)):
+        lost = df[df["key"].isna()]
+        if len(lost):
+            st.warning(label + ": صفوف بدون رقم مكتب وما دخلت بالمقارنة: " + str(len(lost))
+                       + " (مبلغها " + "{:,.0f}".format(lost["amount"].sum()) + ")")
+    table, det = topup_compare(rec, off, ctx["agents"])
+    if len(table) == 0:
+        st.info("ماكو أرقام مكاتب بهذي الفترة")
+        return
+    bad = table[table["الحالة"] != ST_OK].reset_index(drop=True)
+    m = st.columns(5)
+    m[0].metric("مكاتب مطابقة", len(table) - len(bad))
+    m[1].metric("مكاتب بيها اختلاف", len(bad))
+    m[2].metric("مجموع الشركة", "{:,.0f}".format(table["من الشركة"].sum()))
+    m[3].metric("مجموع المكاتب", "{:,.0f}".format(table["بملف المكاتب"].sum()))
+    m[4].metric("الفرق", "{:,.0f}".format(table["الفرق"].sum()))
+    if len(bad) == 0:
+        st.success("كل المكاتب مطابقة")
+    else:
+        st.info(" | ".join(k + ": " + str(v) for k, v in bad["الحالة"].value_counts().items()))
+    view = st.radio("العرض", ["الاختلافات فقط", "كل المكاتب"], horizontal=True, key="cmp_view")
+    shown = bad if view == "الاختلافات فقط" else table
+    if len(shown):
+        show_table(shown, commas=True)
+    if len(det):
+        st.subheader("وين الاختلاف بالضبط")
+        st.caption("المبالغ اللي ما إلها مثيل بالملف الثاني")
+        show_table(det, commas=True)
+    extras = [("كل المكاتب", table)] + ([("تفصيل المبالغ", det)] if len(det) else [])
+    st.download_button("تحميل المقارنة (إكسل)",
+                       data=format_excel(bad, extras, first_name="الاختلافات", commas=True),
+                       file_name="المقارنة.xlsx", mime=XLSX_MIME, key="dl_cmp")
 
 
 # ===== tab "عمولات": offices that have a number in the received top-up file + prices of the bundles =====
@@ -1286,14 +1466,14 @@ def add_commission(base, cols, prices):
 def commission_page(ctx):
     st.title("عمولات")
     if ctx.get("rec") is None:
-        st.info("ارفع ملف التبب المستلم بالتبويب الأول حتى تطلع المكاتب هنا")
+        st.info("ارفع ملف " + TBB_REC + " بالتبويب الأول حتى تطلع المكاتب هنا")
         return
     base, cols = commission_base(ctx["rec"], ctx.get("bundles"), ctx["agents"])
     no_num = int(len(ctx["rec"]) - ctx["rec"]["key"].map(lambda k: isinstance(k, str) and k.isdigit()).sum())
     if no_num:
-        st.warning("صفوف بالتبب المستلم بدون رقم مكتب وما دخلت هنا: " + str(no_num))
+        st.warning("صفوف ب" + TBB_REC + " بدون رقم مكتب وما دخلت هنا: " + str(no_num))
     if len(base) == 0:
-        st.info("ما لقيت أرقام مكاتب بملف التبب المستلم")
+        st.info("ما لقيت أرقام مكاتب بملف " + TBB_REC)
         return
     if ctx.get("bundles") is None:
         st.info("ارفع تقرير الباقات بالتبويب الأول حتى تنحسب العمولة")
@@ -1334,7 +1514,7 @@ def commission_page(ctx):
 
 def main_page():
     # returns what the tab "عمولات" needs
-    ctx = {"rec": None, "bundles": None, "agents": None}
+    ctx = {"rec": None, "off": None, "period": "", "bundles": None, "agents": None}
     st.title(T["title"])
 
     c1, c2 = st.columns(2)
@@ -1387,12 +1567,12 @@ def main_page():
             with c5:
                 sh = load_report(rec_file, TBB_REC)
                 if sh is not None:
-                    tbb_rec = pick_sheet(sh, TBB_REC)
+                    tbb_rec = fix_header(pick_sheet(sh, TBB_REC))
         if off_file is not None:
             with c6:
                 sh = load_report(off_file, TBB_OFF)
                 if sh is not None:
-                    tbb_off = pick_sheet(sh, TBB_OFF)
+                    tbb_off = fix_header(pick_sheet(sh, TBB_OFF))
 
         if agents is not None:
             with st.expander(T["preview"]):
@@ -1415,19 +1595,28 @@ def main_page():
                     st.write(TBB_OFF)
                     st.dataframe(tbb_off.head(5))
 
+            set_office_alias(agents.iloc[:, 1])
+            two = int((agents.iloc[:, 1].map(numbers_in).map(len) > 1).sum())
+            if two:
+                st.info("مكاتب عدها أكثر من رقم: " + str(two) + " (كل أرقامها تنحسب لنفس المكتب)")
             agents_df = simple_agents(agents)
             rec_rows = off_rows = None
             rec_dated = off_dated = False
             if tbb_rec is not None:
-                cols = topup_columns(tbb_rec, TBB_REC, agents_df, False)
+                cols = topup_columns(tbb_rec, TBB_REC, agents_df, REC_OFFICE_COL)
                 rec_dated = cols[2] is not None
                 if cols[1] is not None:
                     rec_rows = topup_rows(tbb_rec, cols, agents_df, TBB_REC)
             if tbb_off is not None:
-                cols = topup_columns(tbb_off, TBB_OFF, agents_df, True)
+                cols = topup_columns(tbb_off, TBB_OFF, agents_df, OFF_OFFICE_COL)
                 off_dated = cols[2] is not None
                 if cols[0] is not None and cols[1] is not None:
                     off_rows = topup_rows(tbb_off, cols, agents_df, TBB_OFF)
+                    if st.checkbox("مبالغ " + TBB_OFF + " مكتوبة بالآلاف (7000 = 7,000,000)", value=True, key="off_k"):
+                        small = off_rows["amount"].abs() < THOUSANDS_LIMIT
+                        off_rows.loc[small, "amount"] = off_rows.loc[small, "amount"] * 1000
+                        if (~small).any():
+                            st.caption("مبالغ مكتوبة كاملة وما انضربت بألف: " + str(int((~small).sum())))
 
             date_sets = []
             if dist is not None:
@@ -1447,6 +1636,7 @@ def main_page():
                 try:
                     sheets = []
                     ctx["agents"] = agents_df
+                    ctx["period"] = period_name or ""
                     if dist is not None or bnd is not None:
                         dist_df, bundle_df = compute(agents, dist, bnd, live, period)
                         if dist_df is not None:
@@ -1462,6 +1652,7 @@ def main_page():
                         received = float(rec_p["amount"].sum())
                     if off_rows is not None:
                         off_p = topup_in_period(off_rows, off_dated, period, TBB_OFF)
+                        ctx["off"] = off_p
                         sent = float(off_p["amount"].sum())
                         if len(off_p) > 0:
                             sheets.append((TBB_OFF, topup_offices(off_p, agents_df)))
@@ -1499,8 +1690,10 @@ def main_page():
     return ctx
 
 
-tab_main, tab_comm = st.tabs(["التقرير الرئيسي", "عمولات"])
+tab_main, tab_cmp, tab_comm = st.tabs(["التقرير الرئيسي", "المقارنة", "عمولات"])
 with tab_main:
     page_data = main_page()
+with tab_cmp:
+    compare_page(page_data)
 with tab_comm:
     commission_page(page_data)
