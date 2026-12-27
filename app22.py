@@ -1624,6 +1624,13 @@ def load_rep_prices():
         return {}
 
 
+def is_b_note(note):
+    # "بدون b" / "بدون تبب b" / "بدون تببB": the b is written in English
+    nk = name_key(note)
+    return "بدون" in nk and (re.search(r"(?<![a-z])b(?![a-z])", nk) is not None
+                             or re.search(r"بدون\s*(?:بي|ب)(?:\s|$)", nk) is not None)
+
+
 def account_rows(rows, heads, where, paid_cols, paid_k, agents_df):
     # one line per row of the offices file: counts + which price every count takes.
     # returns (table, rows to check, number of left out purchase / shop rows)
@@ -1675,11 +1682,11 @@ def account_rows(rows, heads, where, paid_cols, paid_k, agents_df):
         why = ""
         pr = pu = pn = ""
         if red or use or net:
-            if "بدون" in nk and "تبب" in nk:
+            if is_b_note(nk):
+                pr = pu = pn = P_NOB
+            elif "بدون" in nk and "تبب" in nk:
                 pr = pu = P_FREE
                 pn = P_FREE_NET
-            elif re.search(r"بدون\s*(?:b|بي|ب)(?:\s|$)", nk):
-                pr = pu = pn = P_NOB
             else:
                 if "تبب" not in nk:
                     why = "الملاحظة مو معروفة" if nk else "ماكو ملاحظة"
@@ -1815,7 +1822,7 @@ def save_with_results(wb, results):
 
 
 @st.cache_data(show_spinner=False, max_entries=8)
-def accounts_excel(table, reps, prices, settle):
+def accounts_excel(table, reps, prices):
     # Excel with live formulas. "الأسعار": general prices. "المكاتب": one table with everything,
     # a price typed over there changes that row only
     import openpyxl
@@ -1858,8 +1865,6 @@ def accounts_excel(table, reps, prices, settle):
     def area(h):
         return "'المكاتب'!$" + col[h] + "$2:$" + col[h] + "$" + str(last)
 
-    more = settle_sheets(wb, settle, area(T["office_no"]), {settle["account"]: area(AMOUNT), "المسدد": area("المسدد")})
-
     for n, row in enumerate(recs, start=2):
         n_ = str(n)
         ws_r.append([excel_text(row[h]) for h in r_heads])
@@ -1896,7 +1901,7 @@ def accounts_excel(table, reps, prices, settle):
             ws.column_dimensions[L(i)].width = 32 if ws is ws_p and i == 1 else 20
         ws.freeze_panes = "B2"
     wb.calculation.fullCalcOnLoad = True
-    return save_with_results(wb, [val_r, val_a, {}] + more)
+    return save_with_results(wb, [val_r, val_a, {}])
 
 
 def excel_button(label, data, file_name, key, big=False):
@@ -2050,10 +2055,11 @@ def money_page(ctx, com_tab):
     xlsx = None
     with top_box:
         try:
-            xlsx = accounts_excel(table, reps, prices, {k: res[k] for k in ("out", "det", "rates", "account")})
-            excel_button("⬇️ تنزيل الإكسل", xlsx, "reps_accounts.xlsx", "dl_money", True)
+            xlsx = accounts_excel(table, reps, prices)
+            excel_button("⬇️ تنزيل الحسابات فقط", xlsx, "reps_accounts.xlsx", "dl_money", True)
             with com_down:
-                excel_button("⬇️ تنزيل الإكسل (الحسابات والعمولات)", xlsx, "reps_accounts.xlsx", "dl_money_com", True)
+                excel_button("⬇️ تنزيل العمولات فقط", commissions_excel({k: res[k] for k in ("out", "det", "rates", "account")}),
+                             "reps_commissions.xlsx", "dl_money_com", True)
         except Exception:
             st.error("ما كدرت أسوي ملف الإكسل، صور هذا الخطأ")
             st.code(traceback.format_exc())
@@ -2082,7 +2088,7 @@ def money_page(ctx, com_tab):
                        height=min(35 * (len(view) + 1) + 3, 800),
                        column_config={PRICE: st.column_config.NumberColumn(min_value=0, step=250, format="%d")})
     if xlsx is not None:
-        excel_button("⬇️ تنزيل الإكسل", xlsx, "reps_accounts.xlsx", "dl_money_end", True)
+        excel_button("⬇️ تنزيل الحسابات فقط", xlsx, "reps_accounts.xlsx", "dl_money_end", True)
 
 
 # ===== tab "حساب المستثمر" =====
@@ -2103,7 +2109,9 @@ def investor_table(acc, line_price, own):
         kinds = {r["_r"], r["_u"], r["_n"]} - {""}
         if r[BUY] or not (n or (r["_all"] and not kinds)):
             continue
-        no_b, free = P_NOB in kinds, bool(kinds & {P_FREE, P_FREE_NET})
+        only_b = P_NOB in kinds
+        no_b = only_b and "تبب" not in name_key(r["الملاحظة"])
+        free = bool(kinds & {P_FREE, P_FREE_NET}) or (only_b and not no_b)
         base = "inv|" + (r[T["office_no"]] or name_key(r[T["office_name"]]))
         seen[base] = seen.get(base, 0) + 1
         key = base + "|" + str(seen[base])
@@ -2486,6 +2494,18 @@ def settle_sheets(wb, res, num_area, sums):
             w.column_dimensions[L(i)].width = 38 if w.cell(1, i).value == FINE_WHY else 20
         w.freeze_panes = "B2"
     return [ready, d_ready, {}]
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def commissions_excel(settle):
+    # the commissions alone, in a file of their own
+    import openpyxl
+    wb = openpyxl.Workbook()
+    first = wb.active
+    results = settle_sheets(wb, settle, "", {})
+    wb.remove(first)
+    wb.calculation.fullCalcOnLoad = True
+    return save_with_results(wb, results)
 
 
 def office_base(df, account, total, extra):
