@@ -1728,6 +1728,13 @@ except NameError:
     ITEM_PRICES_FILE = "item_prices.json"
 
 
+DUE = "الباقي بذمة المكتب"
+
+
+def office_keys(table):
+    return pd.Series([a or name_key(b) for a, b in zip(table[T["office_no"]], table[T["office_name"]])], index=table.index, dtype=object)
+
+
 def account_table(acc, prices, own):
     # one table for everything: first the lines and net of every office, under them monthly / router / mifi / blank.
     # every row has its own price. own = prices changed by hand {id: price}; the others take the general price
@@ -1755,8 +1762,13 @@ def account_table(acc, prices, own):
                    r["الملاحظة"] if it in (LINE, NET) else "", it, n, price, n * price, r["المسدد"] if first else 0.0]
             first = False
             (last if it == BUY else low if it in ITEMS else top).append(row)
-    return pd.DataFrame(top + low + last, columns=["_id", "_k", "_g", "المندوب", T["office_no"], T["office_name"],
+    out = pd.DataFrame(top + low + last, columns=["_id", "_k", "_g", "المندوب", T["office_no"], T["office_name"],
                                             "الملاحظة", ITEM, COUNT, PRICE, AMOUNT, "المسدد"])
+    # what is still on the office: all its rows - all it paid. written once, on its first row, so nothing is counted twice
+    keys = office_keys(out)
+    left = (out[AMOUNT] - out["المسدد"]).groupby(keys).transform("sum")
+    out[DUE] = left.where(~keys.duplicated())
+    return out
 
 
 COM = "العمولات"
@@ -1819,12 +1831,18 @@ def accounts_excel(table, reps, prices, settle):
         ws_p.append([k, prices[k]])
     cell_of = {k: "'الأسعار'!$B$" + str(i + 2) for i, k in enumerate(names)}
 
-    heads = ["المندوب", T["office_no"], T["office_name"], "الملاحظة", ITEM, COUNT, PRICE, AMOUNT, "المسدد"]
+    heads = ["المندوب", T["office_no"], T["office_name"], "الملاحظة", ITEM, COUNT, PRICE, AMOUNT, "المسدد", DUE]
     col = {h: L(i + 1) for i, h in enumerate(heads)}
     ws_a.append(heads)
+    keys = office_keys(table)
     for n, row in enumerate(table.to_dict("records"), start=2):
         n_ = str(n)
-        ws_a.append([excel_text(row[h]) for h in heads])
+        ws_a.append([excel_text(row[h]) for h in heads[:-1]])
+        if pd.notna(row[DUE]):
+            # every row of this office, wherever it is in the table
+            mine = [str(k + 2) for k in range(len(table)) if keys.iat[k] == keys.iat[n - 2]]
+            ws_a[col[DUE] + n_] = "=" + "+".join(col[AMOUNT] + k + "-" + col["المسدد"] + k for k in mine)
+            val_a[col[DUE] + n_] = row[DUE]
         if row["_k"] in cell_of and row[PRICE] == row["_g"]:
             ws_a[col[PRICE] + n_] = "=" + cell_of[row["_k"]]
             val_a[col[PRICE] + n_] = row[PRICE]
@@ -2053,12 +2071,13 @@ def money_page(ctx, com_tab):
         st.subheader("كل المكاتب")
         who = st.selectbox("المندوب", ["كل المندوبين"] + list(reps["المندوب"]), key="money_who")
         shown = table if who == "كل المندوبين" else table[table["المندوب"] == who].reset_index(drop=True)
-        st.caption("غير أي سعر من خانة السعر، يتغير لهذا المكتب بس. إذا مسحته يرجع للسعر العام")
+        st.caption("غير أي سعر من خانة السعر، يتغير لهذا المكتب بس. إذا مسحته يرجع للسعر العام. "
+                   + DUE + " = كل مبالغ المكتب − المسدد، ومكتوب مرة وحدة يم أول سطر إله")
         key = "item_edit_" + hashlib.md5("~".join(shown["_id"]).encode("utf-8")).hexdigest()[:10]
         st.session_state["item_shown"] = (key, list(zip(shown["_id"], shown["_g"])))
         view = shown.drop(columns=["_id", "_k", "_g"])
-        for c in (COUNT, AMOUNT, "المسدد"):
-            view[c] = view[c].map(lambda v: "{:,.0f}".format(v))   # text: English digits with commas
+        for c in (COUNT, AMOUNT, "المسدد", DUE):
+            view[c] = view[c].map(lambda v: "" if pd.isna(v) else "{:,.0f}".format(v))   # text: English digits with commas
         st.data_editor(view, hide_index=True, key=key, disabled=[c for c in view.columns if c != PRICE],
                        height=min(35 * (len(view) + 1) + 3, 800),
                        column_config={PRICE: st.column_config.NumberColumn(min_value=0, step=250, format="%d")})
