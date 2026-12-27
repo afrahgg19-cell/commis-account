@@ -773,7 +773,7 @@ def pick_period(dates, first_dates):
     return (p_from, p_to), name
 
 
-@st.cache_data(show_spinner=False, max_entries=16)
+@st.cache_data(show_spinner=False, max_entries=80)
 def format_excel(df, extras=None, first_name="Sheet1", commas=False):
     # writes df (and optional extra sheet) to xlsx bytes: gray cells, yellow first column,
     # borders, centered text, equal column widths, font size 14
@@ -896,8 +896,21 @@ def _table_controls(df, key):
     return out
 
 
-def _table_with_controls(df, key, commas=False):
-    _render_table(_table_controls(df, key), commas)
+def table_button(df, name, key):
+    # every table has its own Excel file: what is shown now, after the filter and the sorting
+    if len(df) == 0 or len(df) > 20000:
+        return
+    try:
+        excel_button("⬇️ تنزيل هذا الجدول", format_excel(df.reset_index(drop=True), first_name="الجدول", commas=True),
+                     name + ".xlsx", key + "_dl")
+    except Exception as e:
+        st.caption("ما كدرت أسوي ملف هذا الجدول: " + str(e))
+
+
+def _table_with_controls(df, key, commas=False, name="table"):
+    shown = _table_controls(df, key)
+    _render_table(shown, commas)
+    table_button(shown, name, key)
 
 
 if hasattr(st, "fragment"):
@@ -905,16 +918,18 @@ if hasattr(st, "fragment"):
     _table_with_controls = st.fragment(_table_with_controls)
 
 
-def show_table(df, commas=False):
-    # table with sort + filter controls (small tables: only the table)
-    if len(df) > 3000 or len(df) < 2 or len(df.columns) < 2:
-        _render_table(df, commas)
-        return
+def show_table(df, commas=False, name="table"):
+    # table with sort + filter controls (small tables: only the table) and its own download button
     sig = "|".join(str(c) for c in df.columns)
     h = str(abs(hash(sig)) % 10**8)
     n = _TBL_SEEN.get(h, 0)
     _TBL_SEEN[h] = n + 1
-    _table_with_controls(df, "tbl_" + h + "_" + str(n), commas)
+    key = "tbl_" + h + "_" + str(n)
+    if len(df) > 3000 or len(df) < 2 or len(df.columns) < 2:
+        _render_table(df, commas)
+        table_button(df, name, key)
+        return
+    _table_with_controls(df, key, commas, name)
 
 
 def _render_table(df, commas=False):
@@ -1466,11 +1481,11 @@ def compare_page(ctx):
     view = st.radio("العرض", ["الاختلافات فقط", "كل المكاتب"], horizontal=True, key="cmp_view")
     shown = bad if view == "الاختلافات فقط" else table
     if len(shown):
-        show_table(shown, commas=True)
+        show_table(shown, commas=True, name="comparison")
     if len(det):
         st.subheader("وين الاختلاف بالضبط")
         st.caption("المبالغ اللي ما إلها مثيل بالملف الثاني")
-        show_table(det, commas=True)
+        show_table(det, commas=True, name="comparison_details")
     extras = [("كل المكاتب", table)] + ([("تفصيل المبالغ", det)] if len(det) else [])
     excel_button("تحميل المقارنة (إكسل)", format_excel(bad, extras, first_name="الاختلافات", commas=True), "المقارنة.xlsx", "dl_cmp")
 
@@ -2033,7 +2048,7 @@ def money_page(ctx, com_tab):
         res = settlement(base, rows, rates, cats, free, lines, "حساب المكتب")
         ctx["rep_out"] = res["out"]
         with settle_box:
-            settle_view(res, "rep_settle_who")
+            settle_view(res, "rep_settle_who", "reps_commissions_table")
             if added:
                 st.info("مكاتب من ملف الوكلاء مسوية باقات وما مستلمة خطوط بملف المكاتب، انضافت للقائمة: " + str(len(added))
                         + ". نوع خطها غير معروف، فعمولتها من عمود (" + K_NONE + ") بجدول الأسعار")
@@ -2045,7 +2060,7 @@ def money_page(ctx, com_tab):
         by_rep = out.groupby("المندوب")[["عدد الخطوط", "حساب المكتب", "عدد الباقات", COM, "المسدد", "الصافي", FINE_N]].sum()
         with settle_box:
             st.markdown("**المجموع لكل مندوب**")
-            show_table(by_rep.sort_values(COM, ascending=False).reset_index(), commas=True)
+            show_table(by_rep.sort_values(COM, ascending=False).reset_index(), commas=True, name="reps_commissions_total")
         com_down = st.container()
 
     reps = money_by_rep(table, acc)
@@ -2071,8 +2086,9 @@ def money_page(ctx, com_tab):
         if len(check):
             st.warning("سطور لازم تراجعها (" + str(len(check)) + "). الخط اللي ما عرفت سعره محسوب صفر")
             st.dataframe(check.astype(str), hide_index=True)
+            table_button(check.astype(str), "rows_to_check", "check")
     with reps_box:
-        show_table(reps, commas=True)
+        show_table(reps, commas=True, name="reps_total")
     with offices:
         st.subheader("كل المكاتب")
         who = st.selectbox("المندوب", ["كل المندوبين"] + list(reps["المندوب"]), key="money_who")
@@ -2404,7 +2420,7 @@ def settlement(base, rows, rates, cats, free_offices, lines, account, fines=True
             "away": (int(away["n"].sum()) if len(away) else 0, away["key"].nunique()), "account": account}
 
 
-def settle_view(res, key):
+def settle_view(res, key, name):
     # the office box, its numbers and the table
     out, det, account = res["out"], res["det"], res["account"]
     names = {k: (n + " - " + k if n != k else n) for k, n in zip(out["رقم المكتب"], out[T["office_name"]])}
@@ -2420,11 +2436,11 @@ def settle_view(res, key):
             st.error("⚠️ عنده غرامة (" + str(one[FINE_N].iloc[0]) + ") | " + one[FINE_WHY].iloc[0])
         mine = det[det["رقم المكتب"] == who][["الباقة", "نوع الخط", "الصنف", "العدد", COMM_ONE, COM]]
         if len(mine):
-            show_table(mine.reset_index(drop=True), commas=True)
+            show_table(mine.reset_index(drop=True), commas=True, name=name + "_office")
         else:
             st.info("هذا المكتب ما مسوي ولا باقة بالتقرير")
     else:
-        show_table(out, commas=True)
+        show_table(out, commas=True, name=name)
     if len(res["no"]):
         g = res["no"].groupby(["نوع الخط", "الصنف"])["العدد"].sum()
         st.warning("باقات ماكو إلها سعر عمولة وانحسبت صفر: " + " ، ".join(
@@ -2609,22 +2625,27 @@ def investor_page(ctx):
         m[4].metric(COM, "{:,.0f}".format(res["out"][COM].sum()))
         m[5].metric("الصافي", "{:,.0f}".format(res["out"]["الصافي"].sum()))
         with view_box:
-            settle_view(res, "settle_who")
+            settle_view(res, "settle_who", "investor_commissions_table")
             det = res["det"]
             free = det[det["الصنف"] == NO_CAT].groupby("الباقة")["العدد"].sum().sort_values(ascending=False)
             st.caption("باقات انحسبت عمولتها: " + "{:,}".format(int(det["العدد"].sum() - free.sum()))
                        + " | باقات ريد ويوز ما إلها سعر عمولة: " + "{:,}".format(int(free.sum()))
                        + " | باقات على خطوط مو ريد ولا يوز: " + "{:,}".format(net_n))
+            excel_button("⬇️ تنزيل عمولات المستثمر فقط",
+                         commissions_excel({k: res[k] for k in ("out", "det", "rates", "account")}),
+                         "investor_commissions.xlsx", "dl_inv_com", True)
             if more:
                 st.caption("منها مكاتب مو موجودة بملف المكاتب، حسابها صفر وعمولاتها محسوبة: " + str(len(more)))
             if len(free):
                 with st.expander("الباقات اللي ما إلها سعر عمولة"):
-                    st.dataframe(pd.DataFrame({"الباقة": list(free.index), "العدد": [str(int(v)) for v in free]}), hide_index=True)
+                    free_df = pd.DataFrame({"الباقة": list(free.index), "العدد": [int(v) for v in free]})
+                    st.dataframe(free_df.astype(str), hide_index=True)
+                    table_button(free_df, "bundles_without_commission", "free_bundles")
     xlsx = None
     with top_box:
         try:
             xlsx = investor_excel(table, line_price, {k: res[k] for k in ("out", "det", "rates", "account")})
-            excel_button("⬇️ تنزيل حساب المستثمر", xlsx, "investor_account.xlsx", "dl_inv", True)
+            excel_button("⬇️ تنزيل حساب المستثمر كامل (الحساب والعمولات)", xlsx, "investor_account.xlsx", "dl_inv", True)
         except Exception:
             st.error("ما كدرت أسوي ملف الإكسل، صور هذا الخطأ")
             st.code(traceback.format_exc())
@@ -2639,8 +2660,7 @@ def investor_page(ctx):
         st.data_editor(view, hide_index=True, key=key, disabled=[c for c in view.columns if c != PRICE],
                        height=min(35 * (len(view) + 1) + 3, 800),
                        column_config={PRICE: st.column_config.NumberColumn(min_value=0, step=250, format="%d")})
-        if xlsx is not None:
-            excel_button("⬇️ تنزيل حساب المستثمر", xlsx, "investor_account.xlsx", "dl_inv_end", True)
+        excel_button("⬇️ تنزيل جدول حساب المستثمر فقط", investor_excel(table, line_price), "investor_only.xlsx", "dl_inv_end", True)
 
 
 # ===== tab "حسابات المندوبين": top-up =====
@@ -2699,10 +2719,10 @@ def rep_topup(ctx):
     m[0].metric("عدد المندوبين", int((table[T["rep"]] != REP_NONE).sum()))
     m[1].metric("عدد المكاتب", int(table["عدد المكاتب"].sum()))
     m[2].metric("مجموع التبب", "{:,.0f}".format(table["التبب بملف المكاتب"].sum()))
-    show_table(table, commas=True)
+    show_table(table, commas=True, name="reps_topup")
     st.subheader("حساب مندوب")
     who = st.selectbox("المندوب", list(table[T["rep"]]), key="rep_who")
-    show_table(rows[rows[T["rep"]] == who].reset_index(drop=True), commas=True)
+    show_table(rows[rows[T["rep"]] == who].reset_index(drop=True), commas=True, name="rep_topup_offices")
     sheets, used = [], {"المندوبين"}
     for r in table[T["rep"]]:
         nm = base = re.sub(r"[\\/*?:\[\]]", " ", r).strip()[:26] or "مندوب"
@@ -2779,10 +2799,10 @@ def company_view(table, top_box):
     cards("اللي يروح للمستثمر", (C_INV, C_ICOM, C_INET), "صافي المستثمر = المبلغ الكلي − العمولات")
     cards("اللي يبقى للشركة", (C_NET, C_MORE),
           "الصافي للشركة = (حساب الخطوط − عمولات المكتب) − صافي المستثمر. الشهري والأجهزة وتبب الشراء ما داخلين بيه")
-    show_table(rows.reset_index(drop=True), commas=True)
+    show_table(rows.reset_index(drop=True), commas=True, name="company_net_table")
     if pick == "كل المكاتب" and who == "كل المندوبين":
         st.subheader("المجموع لكل مندوب")
-        show_table(by_rep, commas=True)
+        show_table(by_rep, commas=True, name="company_net_reps")
 
     def with_total(df):
         last = {x: df[x].sum() if x in sums or x == "عدد المكاتب" else "" for x in df.columns}
@@ -3059,7 +3079,7 @@ def main_page():
                             continue   # already shown as cards
                         st.subheader(name)
                         if len(df) > 0:
-                            show_table(df, commas=name == TBB_OFF)
+                            show_table(df, commas=name == TBB_OFF, name="bundles" if name == T["bnd"] else "offices_topup")
                         else:
                             st.info(T["bnd_empty"])
                     if sheets:
