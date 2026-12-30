@@ -1678,7 +1678,7 @@ def account_rows(rows, heads, where, paid_cols, paid_k, agents_df):
             amount = num(vals, "recv")
             amount *= 1000 if abs(amount) < THOUSANDS_LIMIT else 1   # 7000 is written for 7,000,000
             paid = sum(num(vals, i) for i in paid_cols) * (1000 if paid_k else 1)
-            out.append([r, None, key or "", name, "", 0, 0, 0, 0, 0, 0, 0, "", "", "", paid, amount, 0.0])
+            out.append([r, None, key or "", name, "", 0, 0, 0, 0, 0, 0, 0, "", "", "", paid, amount, 0.0, 0.0])
             why = [] if amount else ["شراء بدون مبلغ بعمود التبب المستلم"]
             if any(num(vals, k) for k in ("red", "use", "net", "month", "router", "mifi", "blank")):
                 why.append("سطر شراء بيه خطوط أو أجهزة وما انحسبت")
@@ -1692,6 +1692,8 @@ def account_rows(rows, heads, where, paid_cols, paid_k, agents_df):
         if not whole and mults:
             whole = red * mults["red"] + use * mults["use"] + net * mults.get("net", 0)
         whole *= 1000 if abs(whole) < THOUSANDS_LIMIT else 1   # 7000 is written for 7,000,000
+        got_top = num(vals, "recv")
+        got_top *= 1000 if abs(got_top) < THOUSANDS_LIMIT else 1
         note = txt(where.get("note"))
         nk = name_key(note)
         why = ""
@@ -1719,11 +1721,11 @@ def account_rows(rows, heads, where, paid_cols, paid_k, agents_df):
                 pr, pu, pn = got.get("red", ""), got.get("use", ""), got.get("net", "")
         paid = sum(num(vals, i) for i in paid_cols) * (1000 if paid_k else 1)
         out.append([r, who, key or "", name, note, red, use, net, num(vals, "month"), num(vals, "router"),
-                    num(vals, "mifi"), num(vals, "blank"), pr if red else "", pu if use else "", pn if net else "", paid, 0.0, whole])
+                    num(vals, "mifi"), num(vals, "blank"), pr if red else "", pu if use else "", pn if net else "", paid, 0.0, whole, got_top])
         if why:
             check.append([r, name, who, note, why])
     cols = ["سطر", "المندوب", T["office_no"], T["office_name"], "الملاحظة", "ريد", "يوز", "نت", P_MONTH, P_ROUTER,
-            P_MIFI, P_BLANK, "_r", "_u", "_n", "المسدد", BUY, "_all"]
+            P_MIFI, P_BLANK, "_r", "_u", "_n", "المسدد", BUY, "_all", "_recv"]
     # a purchase belongs to the rep of the same office: from its other rows, then from the agents file
     rep_of = {}
     for row in out:
@@ -2062,6 +2064,7 @@ def money_page(ctx, com_tab):
             st.markdown("**المجموع لكل مندوب**")
             show_table(by_rep.sort_values(COM, ascending=False).reset_index(), commas=True, name="reps_commissions_total")
         com_down = st.container()
+        by_bundle_view(res, "reps_by_bundle")
 
     reps = money_by_rep(table, acc)
     for box, c in zip(cards.columns(3), ("المجموع", "المسدد", "الباقي")):
@@ -2314,6 +2317,8 @@ def bundle_kinds(rows, lines):
 
 
 K_ALL = "كل الخطوط"
+TOP_LEFT = "التبب الباقي بذمتي"   # "التبب الكلي" of the office - what it received of it
+MINUS = ("المسدد", TOP_LEFT)
 # the investor carries every cost, so his commissions are the same for every line
 INV_RATES = {"15": 9500, "25": 12000, "30": 14000, "بلا حدود": 1000, "40": 4000}
 NO_BUNDLES = pd.DataFrame({"key": [], "label": [], "lfam": [], "bfam": [], "kind": []}, dtype=object)
@@ -2403,7 +2408,7 @@ def settlement(base, rows, rates, cats, free_offices, lines, account, fines=True
     place = list(out.columns).index(account) + 1
     out.insert(place, "عدد الباقات", d["العدد"].sum().reindex(out.index).fillna(0).astype(int))
     out.insert(place + 1, COM, d[COM].sum().reindex(out.index).fillna(0).astype(float))
-    out["الصافي"] = out[account] - out[COM] - (out["المسدد"] if "المسدد" in out.columns else 0)
+    out["الصافي"] = out[account] - out[COM] - sum(out[c] for c in MINUS if c in out.columns)
     per = {}
     if fines and len(rows):
         why = fine_reasons(rows)
@@ -2426,10 +2431,12 @@ def settle_view(res, key, name):
     names = {k: (n + " - " + k if n != k else n) for k, n in zip(out["رقم المكتب"], out[T["office_name"]])}
     who = st.selectbox("اكتب اسم المكتب أو رقمه", ["كل المكاتب"] + list(names), key=key, format_func=lambda k: names.get(k, k))
     one = out if who == "كل المكاتب" else out[out["رقم المكتب"] == who]
-    shown = [c for c in ("عدد الخطوط", INV_TOP, "عدد الباقات", account, COM, "المسدد", "الصافي") if c in out.columns]
-    for box, c in zip(st.columns(len(shown)), shown):
-        box.metric(c, "{:,.0f}".format(one[c].sum()))
-    st.caption("الصافي = " + account + " − العمولات" + (" − المسدد" if "المسدد" in out.columns else ""))
+    shown = [c for c in ("عدد الخطوط", INV_TOP, "عدد الباقات", account, COM) + MINUS + ("الصافي",) if c in out.columns]
+    for at in range(0, len(shown), 4 if len(shown) > 6 else 6):   # up to 6 numbers in one line
+        part = shown[at:at + (4 if len(shown) > 6 else 6)]
+        for box, c in zip(st.columns(4 if len(shown) > 6 else len(shown)), part):
+            box.metric(c, "{:,.0f}".format(one[c].sum()))
+    st.caption("الصافي = " + account + " − العمولات" + "".join(" − " + c for c in MINUS if c in out.columns))
     if who != "كل المكاتب":
         st.caption("نوع الخط: " + one["نوع الخط"].iloc[0])
         if FINE in one.columns and one[FINE].iloc[0]:
@@ -2481,7 +2488,7 @@ def settle_sheets(wb, res, num_area, sums):
         wo.append([excel_text(row[h]) for h in heads])
         me = "$" + oc["رقم المكتب"] + n_
         put = {COM: "=SUMIFS('تفصيل الباقات'!$H$2:$H$" + d_last + ",'تفصيل الباقات'!$A$2:$A$" + d_last + "," + me + ")",
-               "الصافي": "=" + oc[res["account"]] + n_ + "-" + oc[COM] + n_ + ("-" + oc["المسدد"] + n_ if "المسدد" in oc else "")}
+               "الصافي": "=" + oc[res["account"]] + n_ + "-" + oc[COM] + n_ + "".join("-" + oc[c] + n_ for c in MINUS if c in oc)}
         if str(row["رقم المكتب"]).isdigit():
             put.update({h: "=SUMIFS(" + a + "," + num_area + "," + me + ")" for h, a in sums.items()})
         for h, f in put.items():
@@ -2522,6 +2529,91 @@ def commissions_excel(settle):
     wb.remove(first)
     wb.calculation.fullCalcOnLoad = True
     return save_with_results(wb, results)
+
+
+def by_bundle_table(res):
+    # the third table: one row per office (two if it has lines with and without top-up), and side by side for every
+    # bundle: how many, multiplied by what, and the amount. then the whole commission of the office
+    det = res["det"][res["det"]["الصنف"].isin(CATS)]
+    reps = dict(zip(res["out"]["رقم المكتب"], res["out"]["المندوب"]))
+    rows = []
+    for (key, name, kind), g in det.groupby(["رقم المكتب", T["office_name"], "نوع الخط"], sort=False):
+        row = {"رقم المكتب": key, T["office_name"]: name, "المندوب": reps.get(key, ""), "نوع الخط": kind}
+        for c in CATS:
+            one = g[g["الصنف"] == c]
+            row["عدد " + c] = int(one["العدد"].sum())
+            row["مضروب " + c] = float(one[COMM_ONE].max()) if len(one) else 0.0
+            row["مبلغ " + c] = float(one[COM].sum())
+        row["مجموع العمولات"] = float(g[COM].sum())
+        rows.append(row)
+    cols = ["رقم المكتب", T["office_name"], "المندوب", "نوع الخط"] + [a + c for c in CATS for a in ("عدد ", "مضروب ", "مبلغ ")]
+    out = pd.DataFrame(rows, columns=cols + ["مجموع العمولات"])
+    if list(res["rates"]) == [K_ALL]:
+        out = out.drop(columns="نوع الخط")   # one commission for every line
+    return out.sort_values("مجموع العمولات", ascending=False, kind="stable").reset_index(drop=True)
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def by_bundle_excel(table):
+    # the same table with formulas: count x price, and the sum of the office
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter as L
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "حسب العمولات"
+    heads, ready = list(table.columns), {}
+    col = {h: L(i + 1) for i, h in enumerate(heads)}
+    ws.append(heads)
+    end = len(table) + 2
+    for n, row in enumerate(table.to_dict("records"), start=2):
+        n_ = str(n)
+        ws.append([excel_text(row[h]) for h in heads])
+        put = {"مبلغ " + c: "=" + col["عدد " + c] + n_ + "*" + col["مضروب " + c] + n_ for c in CATS}
+        put["مجموع العمولات"] = "=" + "+".join(col["مبلغ " + c] + n_ for c in CATS)
+        for h, f in put.items():
+            ws[col[h] + n_] = f
+            ready[col[h] + n_] = row[h]
+    ws["A" + str(end)] = "المجموع"
+    for h in heads:
+        if h.startswith(("عدد ", "مبلغ ")) or h == "مجموع العمولات":
+            ws[col[h] + str(end)] = "=SUM(" + col[h] + "2:" + col[h] + str(end - 1) + ")"
+            ready[col[h] + str(end)] = table[h].sum()
+    thin = Side(style="thin", color="000000")
+    ws.sheet_view.rightToLeft = True
+    for line in ws.iter_rows(min_row=1, max_row=end, max_col=len(heads)):
+        for c in line:
+            top, h = c.row == 1, heads[c.column - 1]
+            c.font = Font(size=FONT_SIZE, bold=top or c.row == end)
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            c.border = Border(left=thin, right=thin, top=thin, bottom=thin)
+            can_change = not top and c.row < end and h.startswith("مضروب ")
+            color = YELLOW if c.column == 1 or can_change else GRAY_HEADER if top else GRAY_BODY
+            c.fill = PatternFill("solid", start_color=color, end_color=color)
+            if not top:
+                c.number_format = "#,##0"
+    for i in range(1, len(heads) + 1):
+        ws.column_dimensions[L(i)].width = 26 if i == 2 else 18
+    ws.freeze_panes = "C2"
+    ws.auto_filter.ref = "A1:" + L(len(heads)) + str(end - 1)
+    wb.calculation.fullCalcOnLoad = True
+    return save_with_results(wb, [ready])
+
+
+def by_bundle_view(res, name):
+    st.divider()
+    st.header("3. جدول حسب العمولات")
+    table = by_bundle_table(res)
+    if len(table) == 0:
+        st.info("ماكو باقات إلها عمولة. ارفع تقرير الباقات بالتبويب الأول")
+        return
+    st.caption("لكل باقة: عددها × المضروب = المبلغ")
+    for box, c in zip(st.columns(len(CATS)), CATS):
+        box.metric("باقة " + c, "{:,.0f}".format(table["مبلغ " + c].sum()))
+        box.caption("{:,}".format(int(table["عدد " + c].sum())) + " باقة")
+    st.metric("مجموع العمولات", "{:,.0f}".format(table["مجموع العمولات"].sum()))
+    show_table(table, commas=True, name=name + "_table")
+    excel_button("⬇️ تنزيل جدول حسب العمولات", by_bundle_excel(table), name + ".xlsx", "dl_" + name, True)
 
 
 def office_base(df, account, total, extra):
@@ -2584,7 +2676,7 @@ def investor_page(ctx):
     if len(table) == 0:
         st.info("ماكو خطوط بهذا الشيت")
         return
-    m = st.columns(6)
+    m = st.columns(4) + st.columns(4)
     m[0].metric("عدد الخطوط", "{:,.0f}".format(table["عدد الخطوط"].sum()))
     m[1].metric(INV_LINES, "{:,.0f}".format(table[INV_LINES].sum()))
     m[2].metric(INV_TOP, "{:,.0f}".format(table[INV_TOP].sum()))
@@ -2610,6 +2702,20 @@ def investor_page(ctx):
     more = [k for k in rows_b["key"].unique() if k not in base.index]
     if more:
         base = add_offices(base, more, ctx["agents"])
+    # what the offices paid (as in the rep accounts) and the credit they did not receive yet
+    paid = {}
+    if ctx["rep_out"] is not None:
+        paid = {k: float(v) for k, v in zip(ctx["rep_out"]["رقم المكتب"], ctx["rep_out"]["المسدد"]) if v}
+        only_paid = [k for k in paid if k not in base.index]
+        if only_paid:
+            base = add_offices(base, only_paid, ctx["agents"])
+            who = dict(zip(ctx["rep_out"]["رقم المكتب"], ctx["rep_out"][T["office_name"]]))
+            base.loc[only_paid, T["office_name"]] = [who[k] for k in only_paid]
+    base["المسدد"] = [paid.get(k, 0.0) for k in base.index]
+    got = acc.groupby([a or name_key(b) for a, b in zip(acc[T["office_no"]], acc[T["office_name"]])])["_recv"].sum()
+    got = got.reindex(base.index).fillna(0.0).astype(float)
+    base[TOP_LEFT] = (base[INV_TOP] - got).clip(lower=0.0) if "recv" in where else 0.0
+    over = base[(got > base[INV_TOP]) & (base[INV_TOP] > 0)]
     accounts, commissions = st.container(), st.container()
     with commissions:
         st.divider()
@@ -2623,9 +2729,19 @@ def investor_page(ctx):
         res = settlement(base, rows_b, rates, cats, set(base.index), com["lines"], "حساب المستثمر", fines=False)
         ctx["inv_out"] = res["out"]
         m[4].metric(COM, "{:,.0f}".format(res["out"][COM].sum()))
-        m[5].metric("الصافي", "{:,.0f}".format(res["out"]["الصافي"].sum()))
+        m[5].metric("المسدد", "{:,.0f}".format(res["out"]["المسدد"].sum()))
+        m[6].metric(TOP_LEFT, "{:,.0f}".format(res["out"][TOP_LEFT].sum()))
+        m[7].metric("الصافي", "{:,.0f}".format(res["out"]["الصافي"].sum()))
         with view_box:
             settle_view(res, "settle_who", "investor_commissions_table")
+            st.caption(TOP_LEFT + " = التبب الكلي (H) − التبب المستلم (I) لكل مكتب")
+            if "recv" not in where:
+                st.warning("ما لقيت عمود التبب المستلم بملف المكاتب، فالتبب الباقي محسوب صفر")
+            if not paid:
+                st.warning("المسدد طالع صفر. تأكد من عمود المبلغ المسدد بتبويب حسابات المندوبين")
+            if len(over):
+                st.warning("مكاتب مستلمة تبب أكثر من التبب الكلي، انحسب الباقي إلها صفر: "
+                           + " ، ".join(str(x) for x in over[T["office_name"]].head(15)))
             det = res["det"]
             free = det[det["الصنف"] == NO_CAT].groupby("الباقة")["العدد"].sum().sort_values(ascending=False)
             st.caption("باقات انحسبت عمولتها: " + "{:,}".format(int(det["العدد"].sum() - free.sum()))
@@ -2641,6 +2757,7 @@ def investor_page(ctx):
                     free_df = pd.DataFrame({"الباقة": list(free.index), "العدد": [int(v) for v in free]})
                     st.dataframe(free_df.astype(str), hide_index=True)
                     table_button(free_df, "bundles_without_commission", "free_bundles")
+        by_bundle_view(res, "investor_by_bundle")
     xlsx = None
     with top_box:
         try:
