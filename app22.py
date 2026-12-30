@@ -2204,7 +2204,8 @@ def investor_excel(table, line_price, settle=None):
 
 # ----- settlement: account of the office - commissions of its bundles -----
 K_FREE, K_NOB, K_NONE = "بدون تبب", "بدون b", "غير معروف"
-CATS = ["15", "25", "30", "بلا حدود", "40"]
+CAT_NET = "بلا حدود نت"   # the unlimited bundle on a net line
+CATS = ["15", "25", "30", "بلا حدود", CAT_NET, "40"]
 NO_CAT = "ما تنحسب"
 
 
@@ -2221,8 +2222,8 @@ DEFAULT_RATES = {
 }
 for _m in (10, 30):   # with top-up is the same commission, whatever the top-up is
     DEFAULT_RATES[k_top(_m)] = dict(DEFAULT_RATES[k_top(15)])
-for _k in KIND_COLS:   # these two are the same for every kind of line
-    DEFAULT_RATES.setdefault(_k, {}).update({"بلا حدود": 1000, "40": 4000})
+for _k in KIND_COLS + [K_NONE]:   # these are the same for every kind of line
+    DEFAULT_RATES.setdefault(_k, {}).update({"بلا حدود": 1000, CAT_NET: 3000, "40": 4000})
 CAT_FREE = "بلا حدود"   # its commission goes only to the offices chosen on the page
 FINE, FINE_WHY, FINE_N = "الغرامة", "سبب الغرامة", "عدد الغرامات"
 FINE_KINDS = (k_top(15), k_top(10))   # bundles 5 and 10 are a fine only on these lines
@@ -2320,7 +2321,7 @@ K_ALL = "كل الخطوط"
 TOP_LEFT = "التبب الباقي بذمتي"   # "التبب الكلي" of the office - what it received of it
 MINUS = ("المسدد", TOP_LEFT)
 # the investor carries every cost, so his commissions are the same for every line
-INV_RATES = {"15": 9500, "25": 12000, "30": 14000, "بلا حدود": 1000, "40": 4000}
+INV_RATES = {"15": 9500, "25": 12000, "30": 14000, "بلا حدود": 1000, CAT_NET: 3000, "40": 4000}
 NO_BUNDLES = pd.DataFrame({"key": [], "label": [], "lfam": [], "bfam": [], "kind": []}, dtype=object)
 
 
@@ -2367,7 +2368,7 @@ def commission_setup(rows, title):
                               "تنحسب": [known.get(x, bundle_cat(x)) for x in labels]}),
                 hide_index=True, disabled=["الباقة", "العدد"],
                 key="cats_" + hashlib.md5("~".join(labels).encode("utf-8")).hexdigest()[:10],
-                column_config={"تنحسب": st.column_config.SelectboxColumn(options=CATS + [NO_CAT], required=True)})
+                column_config={"تنحسب": st.column_config.SelectboxColumn(options=[c for c in CATS if c != CAT_NET] + [NO_CAT], required=True)})
         cats = dict(zip(pick["الباقة"], pick["تنحسب"]))
         own = dict(known)
         own.update({k: v for k, v in cats.items() if v != bundle_cat(k) or k in known})
@@ -2375,12 +2376,12 @@ def commission_setup(rows, title):
     free_n = rows[rows["label"].map(cats) == CAT_FREE]["key"].value_counts()
     options = sorted(title, key=lambda k: -int(free_n.get(k, 0)))   # the ones that made it come first
     chosen = st.multiselect(
-        "المكاتب اللي تاخذ عمولة البلا حدود", options, default=[k for k in st.session_state["free_start"] if k in title],
+        "المكاتب اللي راجع عقدها (تاخذ عمولة البلا حدود: 1,000 ريد ويوز، 3,000 نت)", options, default=[k for k in st.session_state["free_start"] if k in title],
         key="free_offices", format_func=lambda k: str(title[k]) + " (" + str(int(free_n.get(k, 0))) + " باقة)")
     if labels:
         save_commission("free_offices", chosen)
         if not chosen and free_n.reindex(options).fillna(0).sum():
-            st.info("ما محدد ولا مكتب، فعمولة البلا حدود صفر للكل")
+            st.info("ما محدد ولا مكتب راجع عقده، فعمولة البلا حدود صفر للكل")
     return cats, set(chosen)
 
 
@@ -2389,6 +2390,12 @@ def settlement(base, rows, rates, cats, free_offices, lines, account, fines=True
     # rows = the bundles with the kind of their line. returns {"out": per office, "det": per office and bundle, ...}
     one_rate = list(rates) == [K_ALL]
     out = base.copy()
+    all_rows = rows
+    if len(rows):
+        # unlimited on a net line has its own commission
+        on_net = (rows["label"].map(cats) == CAT_FREE) & ~rows["lfam"].isin(["red", "use"])
+        rows = rows.assign(label=rows["label"].where(~on_net, rows["label"] + " (خط نت)"))
+        cats = dict(cats, **{x: CAT_NET for x in rows.loc[on_net, "label"].unique()})
     cnt = rows.groupby(["key", "label", "kind"]).size().reset_index(name="n") if len(rows) else rows.assign(n=0)
     if one_rate and len(cnt):
         cnt = cnt.assign(kind=K_ALL).groupby(["key", "label", "kind"])["n"].sum().reset_index()
@@ -2397,7 +2404,7 @@ def settlement(base, rows, rates, cats, free_offices, lines, account, fines=True
     for r in cnt[cnt["key"].isin(out.index)].to_dict("records"):
         cat = cats.get(r["label"], NO_CAT)
         rate = rates.get(r["kind"], {}).get(cat)
-        if cat == CAT_FREE and r["key"] not in free_offices:
+        if cat in (CAT_FREE, CAT_NET) and r["key"] not in free_offices:
             rate = 0.0   # not one of the chosen offices
         det.append([r["key"], out.at[r["key"], T["office_name"]], r["kind"], r["label"], cat, int(r["n"]),
                     float(rate or 0), r["n"] * float(rate or 0), cat != NO_CAT and rate is None])
@@ -2411,7 +2418,7 @@ def settlement(base, rows, rates, cats, free_offices, lines, account, fines=True
     out["الصافي"] = out[account] - out[COM] - sum(out[c] for c in MINUS if c in out.columns)
     per = {}
     if fines and len(rows):
-        why = fine_reasons(rows)
+        why = fine_reasons(all_rows)
         any_fine = pd.concat(why, axis=1).any(axis=1)   # one bundle is one fine, even with two reasons
         per = {w: v.groupby(rows["key"]).sum() for w, v in why.items()}
         out[FINE_N] = any_fine.groupby(rows["key"]).sum().reindex(out.index).fillna(0).astype(int)
@@ -2694,9 +2701,11 @@ def investor_page(ctx):
     rows_b = com["rows"]
     if ctx["bundle_lost"] is not None and len(ctx["bundle_lost"]):
         rows_b = pd.concat([rows_b, ctx["bundle_lost"].assign(kind=K_NONE)], ignore_index=True)
-    net_n = int((~rows_b["lfam"].isin(["red", "use"])).sum())
-    rows_b = rows_b[rows_b["lfam"].isin(["red", "use"])]   # only the bundles made on a red or a use line
     cats = {x: com["cats"].get(x, bundle_cat(x)) for x in rows_b["label"].unique()}
+    # bundles of red and use lines, and from the net lines only the unlimited one
+    good = rows_b["lfam"].isin(["red", "use"]) | (rows_b["label"].map(cats) == CAT_FREE)
+    net_n = int((~good).sum())
+    rows_b = rows_b[good]
     base = office_base(table, "حساب المستثمر", INV_SUM, {"عدد الخطوط": "عدد الخطوط", INV_TOP: INV_TOP})
     # every office of the bundles report is here, also when it took no lines in the offices file
     more = [k for k in rows_b["key"].unique() if k not in base.index]
@@ -2720,7 +2729,7 @@ def investor_page(ctx):
     with commissions:
         st.divider()
         st.header("2. جدول العمولات")
-        st.caption("كل الباقات بعمولة بدون تبب، بشرط الخط ريد أو يوز")
+        st.caption("كل الباقات بعمولة بدون تبب، بشرط الخط ريد أو يوز. ومن خطوط النت بس البلا حدود")
         if ctx["bundle_rows"] is None:
             st.info("ارفع تقرير الباقات بالتبويب الأول حتى تنحسب العمولات")
         view_box = st.container()
@@ -2746,7 +2755,7 @@ def investor_page(ctx):
             free = det[det["الصنف"] == NO_CAT].groupby("الباقة")["العدد"].sum().sort_values(ascending=False)
             st.caption("باقات انحسبت عمولتها: " + "{:,}".format(int(det["العدد"].sum() - free.sum()))
                        + " | باقات ريد ويوز ما إلها سعر عمولة: " + "{:,}".format(int(free.sum()))
-                       + " | باقات على خطوط مو ريد ولا يوز: " + "{:,}".format(net_n))
+                       + " | باقات ثانية على خطوط مو ريد ولا يوز: " + "{:,}".format(net_n))
             excel_button("⬇️ تنزيل عمولات المستثمر فقط",
                          commissions_excel({k: res[k] for k in ("out", "det", "rates", "account")}),
                          "investor_commissions.xlsx", "dl_inv_com", True)
