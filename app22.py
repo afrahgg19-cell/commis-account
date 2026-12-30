@@ -1639,6 +1639,57 @@ def load_rep_prices():
         return {}
 
 
+def add_company_purchases(acc, gone, agents_df):
+    # rows with "شراء" in the rep column of the company file (شراء / شراء\\حسن): on the account of the office.
+    # the rep is the name written next to "شراء", or the rep of the office.
+    # an office that has them in both files is counted from the company file only.
+    # returns (accounts, rows, amount, offices whose two files differ, offices that are in no other file)
+    if gone is None or len(gone) == 0 or not (~gone["shop"].astype(bool)).any():
+        return acc, 0, 0.0, [], []
+    buys = gone[~gone["shop"].astype(bool)]
+    acc = acc.copy()
+    keys = [a or name_key(b) for a, b in zip(acc[T["office_no"]], acc[T["office_name"]])]
+    name_of, rep_of, reps = {}, {}, {}
+    for k, nm, who in zip(keys, acc[T["office_name"]], acc["المندوب"]):
+        name_of.setdefault(k, nm)
+        if who and who != REP_NONE:
+            rep_of.setdefault(k, who)
+            reps.setdefault(name_key(who), who)
+    for k, nm, who in zip(agents_df["key"], agents_df[T["office_name"]], agents_df[T["rep"]]):
+        name_of.setdefault(k, "" if pd.isna(nm) else str(nm).strip())
+        who = "" if pd.isna(who) else str(who).strip()
+        if who and "شرا" not in name_key(who):
+            who = reps.setdefault(name_key(who), who)
+            rep_of.setdefault(k, who)
+    offices = NameMatcher(pd.DataFrame({"key": list(name_of), T["office_name"]: list(name_of.values())}))
+
+    def without_buy(x):
+        return re.sub(r"\s+", " ", re.sub(r"شرا[ءئ]*|[\\\\/|\-]", " ", str(x or ""))).strip()
+
+    rows, total, new = [], {}, []
+    for r in buys.to_dict("records"):
+        written = without_buy(r["name"])
+        key = r["key"] if isinstance(r["key"], str) and r["key"] else offices.find(written)[0]
+        key = key or name_key(written)
+        who = without_buy(r["rep"])
+        who = reps.get(name_key(who), who) or rep_of.get(key, REP_NONE)
+        name = name_of.get(key) or written or T["unmatched"]
+        if key not in name_of and name not in new:
+            new.append(name)
+        row = {c: 0.0 if pd.api.types.is_numeric_dtype(acc[c]) else "" for c in acc.columns}
+        row.update({"المندوب": who, T["office_no"]: key if key.isdigit() else "", T["office_name"]: name, BUY: float(r["amount"])})
+        rows.append(row)
+        total[key] = total.get(key, 0) + float(r["amount"])
+    diff = []
+    for n, k in zip(acc.index, keys):
+        if k in total and acc.at[n, BUY]:
+            if abs(acc.loc[[x == k for x in keys], BUY].sum() - total[k]) >= 1 and name_of[k] not in diff:
+                diff.append(name_of[k])
+    acc.loc[[k in total for k in keys], BUY] = 0.0
+    out = pd.concat([acc, pd.DataFrame(rows, columns=acc.columns)], ignore_index=True)
+    return out, len(rows), sum(total.values()), diff, new
+
+
 def is_b_note(note):
     # "بدون b" / "بدون تبب b" / "بدون تببB": the b is written in English
     nk = name_key(note)
@@ -2016,6 +2067,7 @@ def money_page(ctx, com_tab):
         st.warning("ما لقيت عمود المسدد لوحدي، اختاره من فوك حتى يطلع الباقي")
 
     acc, check, left = account_rows(rows, heads, where, paid_cols, paid_k, ctx["agents"])
+    acc, buy_n, buy_sum, buy_diff, buy_new = add_company_purchases(acc, REMOVED.get(TBB_REC), ctx["agents"])
     if len(acc) == 0:
         st.info("ماكو سطور بيها مكاتب بهذا الشيت")
         return
@@ -2086,6 +2138,13 @@ def money_page(ctx, com_tab):
             st.caption("سطور الشوب ما محسوبة: " + str(left))
         if reps[BUY].sum():
             st.caption("من ضمن المبلغ الكلي، تبب شراء: " + "{:,.0f}".format(reps[BUY].sum()))
+        if buy_n:
+            st.info("شراء من ملف المستلم من الشركة انضاف على حساب المكاتب: " + str(buy_n) + " سطر، مبلغها "
+                    + "{:,.0f}".format(buy_sum))
+        if buy_diff:
+            st.warning("شراء مكتوب بالملفين ومبلغه مختلف، انحسب مبلغ ملف الشركة: " + " ، ".join(buy_diff[:15]))
+        if buy_new:
+            st.warning("شراء لمكاتب ما لقيتها بملف المكاتب ولا الوكلاء، انضافت بالاسم المكتوب: " + " ، ".join(buy_new[:15]))
         if len(check):
             st.warning("سطور لازم تراجعها (" + str(len(check)) + "). الخط اللي ما عرفت سعره محسوب صفر")
             st.dataframe(check.astype(str), hide_index=True)
