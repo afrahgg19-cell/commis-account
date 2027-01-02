@@ -1712,7 +1712,9 @@ def is_b_note(note):
                              or re.search(r"بدون\s*(?:بي|ب)(?:\s|$)", nk) is not None)
 
 
-def account_rows(rows, heads, where, paid_cols, paid_k, agents_df):
+def account_rows(rows, heads, where, paid_cols, paid_k, agents_df, shop_rep=False, shop_out=None):
+    # shop_rep: an office whose rep is "شوب" is counted like the others, only the shop itself is left out.
+    # shop_out: a list that takes the received top-up of every shop row that was left out
     # one line per row of the offices file: counts + which price every count takes.
     # returns (table, rows to check, number of left out purchase / shop rows)
     def num(vals, k):
@@ -1737,8 +1739,12 @@ def account_rows(rows, heads, where, paid_cols, paid_k, agents_df):
             continue   # a line of sums or an empty line
         if any(norm_name(v) in TOTAL_WORDS for v in vals if isinstance(v, str)):
             continue
-        if key in shops or "شوب" in (name_key(name), name_key(who)):
+        by_rep = name_key(who) == "شوب" and not (shop_rep and (key or name))
+        if key in shops or name_key(name) == "شوب" or by_rep:
             left += 1
+            if shop_out is not None:
+                amount = num(vals, "recv")
+                shop_out.append(amount * (1000 if abs(amount) < THOUSANDS_LIMIT else 1))
             continue
         if re.search(r"شرا[ءئ]|شرا$", name_key(who)):
             amount = num(vals, "recv")
@@ -2113,7 +2119,7 @@ def money_page(ctx, com_tab):
         st.caption("عمولة الباقة الواحدة حسب نوع الخط. الخانة الفارغة تنحسب صفر")
         rates = rates_editor(KIND_COLS + [K_NONE], DEFAULT_RATES, "rates", "rates_edit")
         cats, free = commission_setup(rows, dict(zip(base.index, base[T["office_name"]])))
-        ctx["com"] = {"rows": rows, "cats": cats, "free": free, "lines": lines}
+        ctx["com"] = {"rows": rows, "cats": cats, "free": free, "lines": lines, "rates": rates}
         res = settlement(base, rows, rates, cats, free, lines, "حساب المكتب")
         ctx["rep_out"] = res["out"]
         with settle_box:
@@ -2762,6 +2768,8 @@ def investor_page(ctx):
             pass
     acc, _, _ = account_rows(rows, heads, where, [], False, ctx["agents"])
     ctx["acc"] = acc
+    ctx["shop_out"] = []
+    ctx["acc_all"] = account_rows(rows, heads, where, [], False, ctx["agents"], True, ctx["shop_out"])[0]   # for the market
     table = investor_table(acc, line_price, take_item_edits("inv_shown"))
     if len(table) == 0:
         st.info("ماكو خطوط بهذا الشيت")
@@ -3147,11 +3155,29 @@ def market_excel(table, by_rep, price, x_line, x_net):
     return save_with_results(wb, [ready, {}, {}])
 
 
+def shop_rep_commissions(ctx):
+    # {office: commissions} of the offices whose rep is "شوب": they are not in the accounts of the reps
+    acc, com = ctx["acc_all"], ctx["com"]
+    mine = acc[(acc["المندوب"].map(name_key) == "شوب") & (acc[BUY] == 0)]
+    if not com or ctx["bundle_rows"] is None or len(mine) == 0:
+        return {}
+    base = office_base(mine, "الحساب", "_recv", {})
+    acc = acc[office_keys(acc).isin(base.index)]
+    lines = office_lines(acc)
+    rows = ctx["bundle_rows"]
+    rows = rows[rows["key"].isin(base.index)].reset_index(drop=True)
+    if len(rows) == 0:
+        return {}
+    rows["kind"], _ = bundle_kinds(rows, lines)
+    out = settlement(base, rows, com["rates"], com["cats"], com["free"], lines, "الحساب", fines=False)["out"]
+    return dict(zip(out["رقم المكتب"], out[COM].astype(float)))
+
+
 def market_page(ctx):
     st.title("السوك")
     top_box = st.container()
     file = st.file_uploader("تقرير الكوالتي (التفعيل). إذا ما رفعته، آخذ المفعّل من تقرير الباقات", key="quality_market")
-    if ctx["acc"] is None:
+    if ctx["acc_all"] is None:
         st.info("ارفع بالتبويب الأول ملف الوكلاء و" + TBB_OFF)
         return
     active = None
@@ -3178,12 +3204,18 @@ def market_page(ctx):
     com = {}
     if ctx["rep_out"] is not None:
         com = {k: float(v) for k, v in zip(ctx["rep_out"]["رقم المكتب"], ctx["rep_out"][COM]) if v}
+    com.update(shop_rep_commissions(ctx))
     if ctx["bundle_rows"] is None:
         st.warning("تقرير الباقات ما مرفوع بالتبويب الأول، فعمولات المكاتب صفر")
-    table = market_table(ctx["acc"], active, com, price, x_line, x_net)
+    table = market_table(ctx["acc_all"], active, com, price, x_line, x_net)
     if len(table) == 0:
         st.info("ماكو خطوط بملف المكاتب")
         return
+    buys, shop = float(ctx["acc_all"][BUY].sum()), float(sum(ctx["shop_out"]))
+    inside = float(table[M_TOP].sum())
+    st.markdown("**التبب المستلم بملف المكاتب**")
+    show_table(pd.DataFrame([["مجموع الملف", inside + buys + shop], ["ناقص الشراء", -buys], ["ناقص الشوب", -shop],
+                             ["الداخل بالسوك", inside]], columns=["البيان", AMOUNT]), commas=True, name="market_check")
     sums = [M_GOT, M_ACT, M_LEFT, M_DUE, M_TOP, M_TOPLEFT, M_MONEY, M_SUM, COM, M_NET]
     by_rep = table.groupby("المندوب")[sums].sum()
     by_rep.insert(0, "عدد المكاتب", table.groupby("المندوب").size())
@@ -3318,7 +3350,7 @@ def commission_page(ctx):
 
 def main_page():
     # returns what the tab "عمولات" needs
-    ctx = {"rec": None, "off": None, "cols": {}, "both": 0, "acc": None, "bundle_rows": None, "bundle_lost": None, "off_raw": None, "money": None, "com": None, "inv_out": None, "rep_out": None, "parts": None, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
+    ctx = {"rec": None, "off": None, "cols": {}, "both": 0, "acc": None, "acc_all": None, "shop_out": [], "bundle_rows": None, "bundle_lost": None, "off_raw": None, "money": None, "com": None, "inv_out": None, "rep_out": None, "parts": None, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
     st.title("التقرير الرئيسي")
 
     c1, c2 = st.columns(2)
