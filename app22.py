@@ -3022,12 +3022,12 @@ def company_view(table, top_box):
 
 
 # ===== tab "السوك": account by activation =====
-# the credit belongs to the activated lines only: activated x 15 (or 10 / 30) against the credit the office received.
+# the credit belongs to the activated lines only: red / use x 15 and net x 10, against the credit the office received.
 # the lines that are still in the market are counted at 2,000
 QUALITY_TYPE = {"2": "net", "93": "red", "4": "red", "32": "use"}   # quality report: B = type, C = office number
 M_GOT, M_ACT, M_LEFT, M_OVER = "الخطوط المستلمة", "المفعّل", "الخطوط الباقية", "تفعيل أكثر من المستلم"
-M_X, M_DUE, M_TOP, M_TOPLEFT = "مضروب", "تبب المفعّل", "التبب المستلم مني", "باقي التبب إلي"
-M_MONEY, M_SUM = "مبلغ الخطوط الباقية", "المجموع إلي"
+M_RU, M_NT, M_DUE, M_TOP, M_TOPLEFT = "مفعّل ريد ويوز", "مفعّل نت", "تبب المفعّل", "التبب المستلم مني", "باقي التبب إلي"
+M_MONEY, M_SUM, M_NET = "مبلغ الخطوط الباقية", "المجموع إلي", "الصافي إلي"
 
 
 def quality_counts(q):
@@ -3055,7 +3055,8 @@ def bundle_counts(rows):
     return out
 
 
-def market_table(acc, active, price):
+def market_table(acc, active, com, price, x_line, x_net):
+    # com = {office: commissions}. lines written "بدون" took no credit, so none is counted on them
     lines = office_lines(acc)
     own = acc[acc[BUY] == 0]
     keys = [a or name_key(b) for a, b in zip(own[T["office_no"]], own[T["office_name"]])]
@@ -3070,28 +3071,26 @@ def market_table(acc, active, price):
         got = sum(sum(p.values()) for p in pools.values())
         if not got and not got_top.get(k, 0):
             continue
-        done = due = 0
-        xs = set()
+        done, with_top = 0, {"line": 0, "net": 0}
         for fam, pool in pools.items():
             total = sum(pool.values())
             n = min(act.get(fam, 0), total)   # never more than the lines it took
             done += n
-            for kind, have in pool.items():
-                m = next((x for x in MULTS if kind == k_top(x)), 0)
-                if m:
-                    xs.add(m)
-                due += n * have / total * m * 1000
+            have = sum(v for kind, v in pool.items() if kind not in (K_FREE, K_NOB))
+            with_top["net" if fam == "net" else "line"] += int(round(n * have / total))
+        due = with_top["line"] * float(x_line) + with_top["net"] * float(x_net)
         over = sum(act.values()) - done
         left, top = got - done, float(got_top.get(k, 0))
-        rows.append([k if str(k).isdigit() else "", names[k], reps[k], got, sum(act.values()), left,
-                     " + ".join(str(x) for x in sorted(xs)) or "بدون تبب", float(round(due)), top, top - round(due),
-                     left * float(price), top - round(due) + left * float(price), over])
-    cols = [T["office_no"], T["office_name"], "المندوب", M_GOT, M_ACT, M_LEFT, M_X, M_DUE, M_TOP, M_TOPLEFT, M_MONEY, M_SUM, M_OVER]
-    return pd.DataFrame(rows, columns=cols).sort_values(M_SUM, ascending=False, kind="stable").reset_index(drop=True)
+        money, c = left * float(price), float(com.get(k, 0))
+        rows.append([k if str(k).isdigit() else "", names[k], reps[k], got, sum(act.values()), left, with_top["line"],
+                     with_top["net"], due, top, top - due, money, top - due + money, c, top - due + money - c, over])
+    cols = [T["office_no"], T["office_name"], "المندوب", M_GOT, M_ACT, M_LEFT, M_RU, M_NT, M_DUE, M_TOP, M_TOPLEFT, M_MONEY,
+            M_SUM, COM, M_NET, M_OVER]
+    return pd.DataFrame(rows, columns=cols).sort_values(M_NET, ascending=False, kind="stable").reset_index(drop=True)
 
 
 @st.cache_data(show_spinner=False, max_entries=8)
-def market_excel(table, by_rep, price):
+def market_excel(table, by_rep, price, x_line, x_net):
     # the offices with formulas; the price of a line is in the sheet "السعر"
     import openpyxl
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -3100,7 +3099,8 @@ def market_excel(table, by_rep, price):
     ws, wr, wp = wb.active, wb.create_sheet("المندوبين"), wb.create_sheet("السعر")
     ws.title = "السوك"
     wp.append(["الصنف", "السعر"])
-    wp.append(["سعر الخط الباقي", price])
+    for row in (["سعر الخط الباقي", price], ["تبب الخط المفعّل ريد ويوز", x_line], ["تبب الخط المفعّل نت", x_net]):
+        wp.append(row)
     heads, ready = list(table.columns), {}
     col = {h: L(i + 1) for i, h in enumerate(heads)}
     ws.append(heads)
@@ -3108,7 +3108,9 @@ def market_excel(table, by_rep, price):
     for n, row in enumerate(table.to_dict("records"), start=2):
         n_ = str(n)
         ws.append([excel_text(row[h]) for h in heads])
-        for h, f in ((M_TOPLEFT, "=" + col[M_TOP] + n_ + "-" + col[M_DUE] + n_),
+        for h, f in ((M_DUE, "=" + col[M_RU] + n_ + "*'السعر'!$B$3+" + col[M_NT] + n_ + "*'السعر'!$B$4"),
+                     (M_NET, "=" + col[M_SUM] + n_ + "-" + col[COM] + n_),
+                     (M_TOPLEFT, "=" + col[M_TOP] + n_ + "-" + col[M_DUE] + n_),
                      (M_MONEY, "=" + col[M_LEFT] + n_ + "*'السعر'!$B$2"),
                      (M_SUM, "=" + col[M_TOPLEFT] + n_ + "+" + col[M_MONEY] + n_)):
             ws[col[h] + n_] = f
@@ -3166,15 +3168,23 @@ def market_page(ctx):
         st.caption("المفعّل من تقرير الباقات: كل خط مسوي باقة ينحسب مفعّل"
                    + ("" if ctx["bundle_rows"]["line"].notna().any()
                       else ". ما لقيت رقم الخط بالتقرير، فالخط المسوي باقتين ينحسب مرتين"))
-    price = st.number_input("سعر الخط الباقي بالسوك", min_value=0, step=250, value=2000, key="market_price")
-    table = market_table(ctx["acc"], active, price)
+    p1, p2, p3 = st.columns(3)
+    x_line = p1.number_input("تبب الخط المفعّل: ريد ويوز", min_value=0, step=1000, value=15000, key="market_x_line")
+    x_net = p2.number_input("تبب الخط المفعّل: نت", min_value=0, step=1000, value=10000, key="market_x_net")
+    price = p3.number_input("سعر الخط الباقي بالسوك", min_value=0, step=250, value=2000, key="market_price")
+    com = {}
+    if ctx["rep_out"] is not None:
+        com = {k: float(v) for k, v in zip(ctx["rep_out"]["رقم المكتب"], ctx["rep_out"][COM]) if v}
+    if ctx["bundle_rows"] is None:
+        st.warning("تقرير الباقات ما مرفوع بالتبويب الأول، فعمولات المكاتب صفر")
+    table = market_table(ctx["acc"], active, com, price, x_line, x_net)
     if len(table) == 0:
         st.info("ماكو خطوط بملف المكاتب")
         return
-    sums = [M_GOT, M_ACT, M_LEFT, M_DUE, M_TOP, M_TOPLEFT, M_MONEY, M_SUM]
+    sums = [M_GOT, M_ACT, M_LEFT, M_DUE, M_TOP, M_TOPLEFT, M_MONEY, M_SUM, COM, M_NET]
     by_rep = table.groupby("المندوب")[sums].sum()
     by_rep.insert(0, "عدد المكاتب", table.groupby("المندوب").size())
-    by_rep = by_rep.sort_values(M_SUM, ascending=False).reset_index()
+    by_rep = by_rep.sort_values(M_NET, ascending=False).reset_index()
     names = {n: (a + " - " + b if b else a) for n, (a, b) in enumerate(zip(table[T["office_name"]], table[T["office_no"]]))}
     c1, c2 = st.columns(2)
     who = c1.selectbox("المندوب", ["كل المندوبين"] + list(by_rep["المندوب"]), key="market_rep")
@@ -3183,11 +3193,14 @@ def market_page(ctx):
                         format_func=lambda n: names.get(n, n))
     if pick != "كل المكاتب":
         rows = rows.loc[[pick]]
-    for part in (sums[:4], sums[4:]):
-        for box, c in zip(st.columns(4), part):
+    for part in (sums[:5], sums[5:]):
+        for box, c in zip(st.columns(5), part):
             box.metric(c, "{:,.0f}".format(rows[c].sum()))
     st.caption("باقي التبب إلي = التبب المستلم مني − تبب المفعّل. إذا طلع بالناقص، معناها المكتب إله تبب بعد ما مستلمه منك. "
-               "المجموع إلي = باقي التبب + الخطوط الباقية × " + "{:,}".format(int(price)))
+               "المجموع إلي = باقي التبب + الخطوط الباقية × " + "{:,}".format(int(price)) + ". الصافي إلي = المجموع − عمولات المكتب")
+    away = sum(com.values()) - table[COM].sum()
+    if away >= 1:
+        st.caption("عمولات لمكاتب ما مستلمة خطوط بالملف، وما داخلة هنا: " + "{:,.0f}".format(away))
     over = rows[rows[M_OVER] > 0]
     if len(over):
         st.warning("مكاتب مفعلة أكثر من المستلم بهذا الملف (يمكن خطوط قديمة)، الزايد ما انحسب: "
@@ -3197,7 +3210,7 @@ def market_page(ctx):
         st.subheader("المجموع لكل مندوب")
         show_table(by_rep, commas=True, name="market_reps")
     with top_box:
-        excel_button("⬇️ تنزيل السوك", market_excel(table, by_rep, price), "market_account.xlsx", "dl_market", True)
+        excel_button("⬇️ تنزيل السوك", market_excel(table, by_rep, price, x_line, x_net), "market_account.xlsx", "dl_market", True)
 
 
 # ===== page "عمولات" (its tab is hidden now, call commission_page(page_data) in a tab to bring it back): offices that have a number in the received top-up file + prices of the bundles =====
