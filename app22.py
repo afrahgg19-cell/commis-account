@@ -611,6 +611,21 @@ def fill_keys_by_name(df, keys, agents_df, label, name_col=None):
 BUNDLE_ROWS = {}
 
 
+def line_numbers(bnd):
+    # the column of the phone line in the bundles report (many different 10 digit numbers), or empty
+    best, best_n = None, 2 * bnd.iloc[:, BND_OFFICE_COL].nunique()
+    for i in range(bnd.shape[1]):
+        if i == BND_OFFICE_COL:
+            continue
+        vals = bnd.iloc[:, i].dropna()
+        keys = vals.head(300).map(last10)
+        if len(keys) == 0 or keys.map(lambda k: isinstance(k, str) and len(k) == 10 and k[0] == "7").astype(bool).mean() < 0.8:
+            continue
+        if vals.nunique() > best_n:
+            best, best_n = i, vals.nunique()
+    return bnd.iloc[:, best].map(last10) if best is not None else pd.Series(None, index=bnd.index, dtype=object)
+
+
 def compute(agents, bnd):
     # the bundles table: one row per office, one column per bundle
     have_agents = True
@@ -661,7 +676,7 @@ def compute(agents, bnd):
             bad_ru = (b["lfam"] == "red") & (b["bfam"] != "red")
             bad_ur = (b["lfam"] == "use") & (b["bfam"] != "use")
             # every bundle with its real name, for the commissions and the fines
-            BUNDLE_ROWS["rows"] = b[["key", "label", "lfam", "bfam"]].copy()
+            BUNDLE_ROWS["rows"] = b[["key", "label", "lfam", "bfam"]].assign(line=line_numbers(bnd).reindex(b.index))
             b_typed = int(b["lfam"].notna().sum())
             b_drop_ru = int(bad_ru.sum())
             b_drop_ur = int(bad_ur.sum())
@@ -2276,7 +2291,7 @@ KIND_COLS = [k_top(15), K_FREE, K_NOB, k_top(10), k_top(30)]
 # commission of one bundle: {kind of the line: {bundle: dinar}}. what is not here has no price yet
 DEFAULT_RATES = {
     k_top(15): {"15": 0, "25": 3000, "30": 5000, "بلا حدود": 1000, "40": 4000},
-    K_FREE: {"15": 9500, "25": 12000, "30": 14000},
+    K_FREE: {"15": 9500, "25": 12000, "30": 16000},
     K_NOB: {"15": 7500, "25": 10000, "30": 12000},
 }
 for _m in (10, 30):   # with top-up is the same commission, whatever the top-up is
@@ -2401,6 +2416,11 @@ def rates_editor(kinds, default, part, key):
     key += "_" + hashlib.md5("~".join(list(kinds) + CATS).encode("utf-8")).hexdigest()[:8]   # other columns = another table
     if key + "_start" not in st.session_state:
         old = load_json(RATES_FILE).get(part) or {}
+        if part == "rates" and not load_json(RATES_FILE).get("free30_16000"):
+            # bundle 30 without top-up went from 14,000 to 16,000: the price saved before is moved once
+            if (old.get(K_FREE) or {}).get("30") == 14000:
+                old[K_FREE]["30"] = 16000.0
+            save_commission("free30_16000", True)
         st.session_state[key + "_start"] = pd.DataFrame(
             {k: [(old.get(k) or {}).get(c, default.get(k, {}).get(c)) for c in CATS] for k in kinds},
             dtype="float64").assign(**{"الباقة": CATS})[["الباقة"] + list(kinds)]
@@ -2738,6 +2758,7 @@ def investor_page(ctx):
         except OSError:
             pass
     acc, _, _ = account_rows(rows, heads, where, [], False, ctx["agents"])
+    ctx["acc"] = acc
     table = investor_table(acc, line_price, take_item_edits("inv_shown"))
     if len(table) == 0:
         st.info("ماكو خطوط بهذا الشيت")
@@ -3000,6 +3021,185 @@ def company_view(table, top_box):
                      "company_net.xlsx", "dl_comp", True)
 
 
+# ===== tab "السوك": account by activation =====
+# the credit belongs to the activated lines only: activated x 15 (or 10 / 30) against the credit the office received.
+# the lines that are still in the market are counted at 2,000
+QUALITY_TYPE = {"2": "net", "93": "red", "4": "red", "32": "use"}   # quality report: B = type, C = office number
+M_GOT, M_ACT, M_LEFT, M_OVER = "الخطوط المستلمة", "المفعّل", "الخطوط الباقية", "تفعيل أكثر من المستلم"
+M_X, M_DUE, M_TOP, M_TOPLEFT = "مضروب", "تبب المفعّل", "التبب المستلم مني", "باقي التبب إلي"
+M_MONEY, M_SUM = "مبلغ الخطوط الباقية", "المجموع إلي"
+
+
+def quality_counts(q):
+    # activated lines per office and type from the quality report: {office: {red / use / net: lines}} or None
+    if q.shape[1] < 3:
+        return None
+    kind = q.iloc[:, 1].map(lambda x: QUALITY_TYPE.get(re.sub(r"\.0+$", "", str(x).strip())))
+    if kind.notna().mean() < 0.3:
+        return None
+    d = pd.DataFrame({"key": q.iloc[:, 2].apply(office_key), "fam": kind}).dropna()
+    out = {}
+    for (k, f), n in d.groupby(["key", "fam"]).size().items():
+        out.setdefault(k, {})[f] = int(n)
+    return out
+
+
+def bundle_counts(rows):
+    # the same from the bundles report: a line that made more than one bundle counts once
+    d = pd.DataFrame({"key": rows["key"], "fam": rows["lfam"].where(rows["lfam"].isin(["red", "use"]), "net"),
+                      "line": rows["line"]})
+    d = d[d["line"].isna() | ~d.duplicated(subset=["key", "line"])]
+    out = {}
+    for (k, f), n in d.groupby(["key", "fam"]).size().items():
+        out.setdefault(k, {})[f] = int(n)
+    return out
+
+
+def market_table(acc, active, price):
+    lines = office_lines(acc)
+    own = acc[acc[BUY] == 0]
+    keys = [a or name_key(b) for a, b in zip(own[T["office_no"]], own[T["office_name"]])]
+    got_top = own.groupby(keys)["_recv"].sum()
+    names, reps = {}, {}
+    for k, nm, who in zip(keys, own[T["office_name"]], own["المندوب"]):
+        names.setdefault(k, nm)
+        reps.setdefault(k, who)
+    rows = []
+    for k in names:
+        pools, act = lines.get(k, {}), active.get(k, {})
+        got = sum(sum(p.values()) for p in pools.values())
+        if not got and not got_top.get(k, 0):
+            continue
+        done = due = 0
+        xs = set()
+        for fam, pool in pools.items():
+            total = sum(pool.values())
+            n = min(act.get(fam, 0), total)   # never more than the lines it took
+            done += n
+            for kind, have in pool.items():
+                m = next((x for x in MULTS if kind == k_top(x)), 0)
+                if m:
+                    xs.add(m)
+                due += n * have / total * m * 1000
+        over = sum(act.values()) - done
+        left, top = got - done, float(got_top.get(k, 0))
+        rows.append([k if str(k).isdigit() else "", names[k], reps[k], got, sum(act.values()), left,
+                     " + ".join(str(x) for x in sorted(xs)) or "بدون تبب", float(round(due)), top, top - round(due),
+                     left * float(price), top - round(due) + left * float(price), over])
+    cols = [T["office_no"], T["office_name"], "المندوب", M_GOT, M_ACT, M_LEFT, M_X, M_DUE, M_TOP, M_TOPLEFT, M_MONEY, M_SUM, M_OVER]
+    return pd.DataFrame(rows, columns=cols).sort_values(M_SUM, ascending=False, kind="stable").reset_index(drop=True)
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def market_excel(table, by_rep, price):
+    # the offices with formulas; the price of a line is in the sheet "السعر"
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter as L
+    wb = openpyxl.Workbook()
+    ws, wr, wp = wb.active, wb.create_sheet("المندوبين"), wb.create_sheet("السعر")
+    ws.title = "السوك"
+    wp.append(["الصنف", "السعر"])
+    wp.append(["سعر الخط الباقي", price])
+    heads, ready = list(table.columns), {}
+    col = {h: L(i + 1) for i, h in enumerate(heads)}
+    ws.append(heads)
+    end = len(table) + 2
+    for n, row in enumerate(table.to_dict("records"), start=2):
+        n_ = str(n)
+        ws.append([excel_text(row[h]) for h in heads])
+        for h, f in ((M_TOPLEFT, "=" + col[M_TOP] + n_ + "-" + col[M_DUE] + n_),
+                     (M_MONEY, "=" + col[M_LEFT] + n_ + "*'السعر'!$B$2"),
+                     (M_SUM, "=" + col[M_TOPLEFT] + n_ + "+" + col[M_MONEY] + n_)):
+            ws[col[h] + n_] = f
+            ready[col[h] + n_] = row[h]
+    ws["A" + str(end)] = "المجموع"
+    for h in heads:
+        if pd.api.types.is_numeric_dtype(table[h]):
+            ws[col[h] + str(end)] = "=SUM(" + col[h] + "2:" + col[h] + str(end - 1) + ")"
+            ready[col[h] + str(end)] = table[h].sum()
+    ws.auto_filter.ref = "A1:" + L(len(heads)) + str(end - 1)
+    wr.append(list(by_rep.columns))
+    for row in by_rep.to_dict("records"):
+        wr.append([excel_text(v) for v in row.values()])
+    thin = Side(style="thin", color="000000")
+    for w in (ws, wr, wp):
+        w.sheet_view.rightToLeft = True
+        for line in w.iter_rows(min_row=1, max_row=w.max_row, max_col=w.max_column):
+            for c in line:
+                top = c.row == 1
+                c.font = Font(size=FONT_SIZE, bold=top or (w is ws and c.row == end))
+                c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                c.border = Border(left=thin, right=thin, top=thin, bottom=thin)
+                color = YELLOW if c.column == 1 or (w is wp and not top) else GRAY_HEADER if top else GRAY_BODY
+                c.fill = PatternFill("solid", start_color=color, end_color=color)
+                if not top:
+                    c.number_format = "#,##0"
+        for i in range(1, w.max_column + 1):
+            w.column_dimensions[L(i)].width = 20
+        w.freeze_panes = "B2"
+    wb.calculation.fullCalcOnLoad = True
+    return save_with_results(wb, [ready, {}, {}])
+
+
+def market_page(ctx):
+    st.title("السوك")
+    top_box = st.container()
+    file = st.file_uploader("تقرير الكوالتي (التفعيل). إذا ما رفعته، آخذ المفعّل من تقرير الباقات", key="quality_market")
+    if ctx["acc"] is None:
+        st.info("ارفع بالتبويب الأول ملف الوكلاء و" + TBB_OFF)
+        return
+    active = None
+    if file is not None:
+        sh = load_report(file, "الكوالتي")
+        if sh is not None:
+            active = quality_counts(pick_sheet(sh, "الكوالتي"))
+            if active is None:
+                st.error("ما عرفت تقرير الكوالتي. لازم نوع الخط بعمود B ورقم المكتب بعمود C")
+                return
+            st.caption("المفعّل من تقرير الكوالتي")
+    if active is None:
+        if ctx["bundle_rows"] is None:
+            st.info("ارفع تقرير الكوالتي هنا، أو تقرير الباقات بالتبويب الأول، حتى أعرف المفعّل")
+            return
+        active = bundle_counts(ctx["bundle_rows"])
+        st.caption("المفعّل من تقرير الباقات: كل خط مسوي باقة ينحسب مفعّل"
+                   + ("" if ctx["bundle_rows"]["line"].notna().any()
+                      else ". ما لقيت رقم الخط بالتقرير، فالخط المسوي باقتين ينحسب مرتين"))
+    price = st.number_input("سعر الخط الباقي بالسوك", min_value=0, step=250, value=2000, key="market_price")
+    table = market_table(ctx["acc"], active, price)
+    if len(table) == 0:
+        st.info("ماكو خطوط بملف المكاتب")
+        return
+    sums = [M_GOT, M_ACT, M_LEFT, M_DUE, M_TOP, M_TOPLEFT, M_MONEY, M_SUM]
+    by_rep = table.groupby("المندوب")[sums].sum()
+    by_rep.insert(0, "عدد المكاتب", table.groupby("المندوب").size())
+    by_rep = by_rep.sort_values(M_SUM, ascending=False).reset_index()
+    names = {n: (a + " - " + b if b else a) for n, (a, b) in enumerate(zip(table[T["office_name"]], table[T["office_no"]]))}
+    c1, c2 = st.columns(2)
+    who = c1.selectbox("المندوب", ["كل المندوبين"] + list(by_rep["المندوب"]), key="market_rep")
+    rows = table if who == "كل المندوبين" else table[table["المندوب"] == who]
+    pick = c2.selectbox("اكتب اسم المكتب أو رقمه", ["كل المكاتب"] + list(rows.index), key="market_office",
+                        format_func=lambda n: names.get(n, n))
+    if pick != "كل المكاتب":
+        rows = rows.loc[[pick]]
+    for part in (sums[:4], sums[4:]):
+        for box, c in zip(st.columns(4), part):
+            box.metric(c, "{:,.0f}".format(rows[c].sum()))
+    st.caption("باقي التبب إلي = التبب المستلم مني − تبب المفعّل. إذا طلع بالناقص، معناها المكتب إله تبب بعد ما مستلمه منك. "
+               "المجموع إلي = باقي التبب + الخطوط الباقية × " + "{:,}".format(int(price)))
+    over = rows[rows[M_OVER] > 0]
+    if len(over):
+        st.warning("مكاتب مفعلة أكثر من المستلم بهذا الملف (يمكن خطوط قديمة)، الزايد ما انحسب: "
+                   + " ، ".join(a + " (" + str(int(b)) + ")" for a, b in zip(over[T["office_name"]].head(15), over[M_OVER])))
+    show_table(rows.reset_index(drop=True), commas=True, name="market")
+    if pick == "كل المكاتب" and who == "كل المندوبين":
+        st.subheader("المجموع لكل مندوب")
+        show_table(by_rep, commas=True, name="market_reps")
+    with top_box:
+        excel_button("⬇️ تنزيل السوك", market_excel(table, by_rep, price), "market_account.xlsx", "dl_market", True)
+
+
 # ===== page "عمولات" (its tab is hidden now, call commission_page(page_data) in a tab to bring it back): offices that have a number in the received top-up file + prices of the bundles =====
 try:
     PRICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "commission_prices.json")
@@ -3102,7 +3302,7 @@ def commission_page(ctx):
 
 def main_page():
     # returns what the tab "عمولات" needs
-    ctx = {"rec": None, "off": None, "cols": {}, "both": 0, "bundle_rows": None, "bundle_lost": None, "off_raw": None, "money": None, "com": None, "inv_out": None, "rep_out": None, "parts": None, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
+    ctx = {"rec": None, "off": None, "cols": {}, "both": 0, "acc": None, "bundle_rows": None, "bundle_lost": None, "off_raw": None, "money": None, "com": None, "inv_out": None, "rep_out": None, "parts": None, "sample": None, "rec_all": None, "off_all": None, "period": "", "bundles": None, "agents": None}
     st.title("التقرير الرئيسي")
 
     c1, c2 = st.columns(2)
@@ -3292,8 +3492,8 @@ def forget_old_version():
 
 
 forget_old_version()
-tab_main, tab_cmp, tab_rep, tab_inv, tab_comp = st.tabs(
-    ["التقرير الرئيسي", "المقارنة", "حسابات المندوبين", "حساب المستثمر", "صافي للشركة"])
+tab_main, tab_cmp, tab_rep, tab_inv, tab_comp, tab_market = st.tabs(
+    ["التقرير الرئيسي", "المقارنة", "حسابات المندوبين", "حساب المستثمر", "صافي للشركة", "السوك"])
 with tab_main:
     page_data = main_page()
 with tab_cmp:
@@ -3304,3 +3504,5 @@ with tab_inv:
     investor_page(page_data)
 with tab_comp:
     company_page(page_data)
+with tab_market:
+    market_page(page_data)
