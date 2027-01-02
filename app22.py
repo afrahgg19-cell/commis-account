@@ -2290,7 +2290,7 @@ def k_top(m):
 KIND_COLS = [k_top(15), K_FREE, K_NOB, k_top(10), k_top(30)]
 # commission of one bundle: {kind of the line: {bundle: dinar}}. what is not here has no price yet
 DEFAULT_RATES = {
-    k_top(15): {"15": 0, "25": 3000, "30": 5000, "بلا حدود": 1000, "40": 4000},
+    k_top(15): {"15": 0, "25": 3000, "30": 7000, "بلا حدود": 1000, "40": 4000},
     K_FREE: {"15": 9500, "25": 12000, "30": 16000},
     K_NOB: {"15": 7500, "25": 10000, "30": 12000},
 }
@@ -2416,11 +2416,14 @@ def rates_editor(kinds, default, part, key):
     key += "_" + hashlib.md5("~".join(list(kinds) + CATS).encode("utf-8")).hexdigest()[:8]   # other columns = another table
     if key + "_start" not in st.session_state:
         old = load_json(RATES_FILE).get(part) or {}
-        if part == "rates" and not load_json(RATES_FILE).get("free30_16000"):
-            # bundle 30 without top-up went from 14,000 to 16,000: the price saved before is moved once
-            if (old.get(K_FREE) or {}).get("30") == 14000:
-                old[K_FREE]["30"] = 16000.0
-            save_commission("free30_16000", True)
+        # bundle 30 was changed in the code: a price saved before is moved once, one typed by hand stays
+        moves = (("free30_16000", (K_FREE,), 14000, 16000), ("top30_7000", (k_top(15), k_top(10), k_top(30)), 5000, 7000))
+        for mark, where_, before, after in moves if part == "rates" else ():
+            if not load_json(RATES_FILE).get(mark):
+                for k in where_:
+                    if (old.get(k) or {}).get("30") == before:
+                        old[k]["30"] = float(after)
+                save_commission(mark, True)
         st.session_state[key + "_start"] = pd.DataFrame(
             {k: [(old.get(k) or {}).get(c, default.get(k, {}).get(c)) for c in CATS] for k in kinds},
             dtype="float64").assign(**{"الباقة": CATS})[["الباقة"] + list(kinds)]
